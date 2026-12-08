@@ -91,6 +91,8 @@ export class ServerWsFrameAdapter implements InferenceSource {
               yaw: Number(payload.distraction?.yaw ?? 0),
               pitch: Number(payload.distraction?.pitch ?? 0),
               roll: Number(payload.distraction?.roll ?? 0),
+              isCorrupt: Boolean(payload.error),
+              errorReason: payload.error ? String(payload.error) : undefined,
             });
           } else if (payload?.type === 'error') {
             this.callbacks.onError(String(payload.message ?? 'Server inference error'));

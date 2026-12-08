@@ -58,8 +58,13 @@ export function AppModulesProvider({ children }: { children: React.ReactNode }) 
       inferenceMode === 'server'
         ? new ServerWsFrameAdapter(async () => {
             const wsBase = apiUrl.replace(/^http/, 'ws');
+            const sessionId = await auth.authenticatedCall((tok) =>
+              transport.startRemoteSession
+                ? transport.startRemoteSession(tok, auth.getSession()?.account.vehicleId)
+                : Promise.resolve({ sessionId: 'active' }),
+            ).then((r) => r.sessionId);
             const tok = auth.getSession()?.accessToken ?? '';
-            return `${wsBase}/ws/monitor/active?token=${encodeURIComponent(tok)}`;
+            return `${wsBase}/ws/monitor/${encodeURIComponent(sessionId)}?token=${encodeURIComponent(tok)}`;
           })
         : new OnDeviceMediaPipeAdapter();
 

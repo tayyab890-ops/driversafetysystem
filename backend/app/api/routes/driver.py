@@ -1,8 +1,11 @@
 """
-DriveGuard AI — Driver Dashboard & Profile Routes
+DriveGuard AI — Driver Dashboard, Preferences & Profile Routes
 """
+import json
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
 
@@ -12,11 +15,57 @@ from backend.app.models.user import User
 from backend.app.models.session import DrivingSession
 from backend.app.models.alert import SafetyAlert
 from backend.app.models.telemetry import TelemetryRecord
+from backend.app.models.mobile_extensions import DriverPreference
+from backend.app.schemas.auth import UserResponse
 
 router = APIRouter(prefix="/driver", tags=["Driver"])
 
+DEFAULT_THRESHOLDS = {
+    "drowsyMs": 1100,
+    "microsleepMs": 1800,
+    "distractionMs": 800,
+    "faceAbsentMs": 2500,
+    "earThreshold": 0.18,
+    "yawDegrees": 22,
+    "pitchDownDegrees": -18,
+}
 
-def _serialize_alert(alert: SafetyAlert, driver_name: str) -> dict:
+
+class DriverPreferencesPayload(BaseModel):
+    preset: str = "balanced"
+    thresholds: dict = DEFAULT_THRESHOLDS.copy()
+    voicePromptsEnabled: bool = True
+    chimeVolume: float = 0.85
+    hapticsEnabled: bool = True
+    autoNightMode: bool = True
+    optInMileage: bool = False
+
+
+class DriverProfilePatch(BaseModel):
+    name: Optional[str] = None
+    vehicle_id: Optional[str] = None
+    phone: Optional[str] = None
+
+
+def _clamp_thresholds(raw: dict) -> dict:
+    def _clamp(v: float, lo: float, hi: float) -> float:
+        return max(lo, min(hi, float(v)))
+
+    drowsy = int(_clamp(raw.get("drowsyMs", 1100), 700, 1800))
+    microsleep_floor = max(1300, drowsy + 300)
+    microsleep = int(_clamp(raw.get("microsleepMs", 1800), microsleep_floor, max(microsleep_floor, 2600)))
+    return {
+        "drowsyMs": drowsy,
+        "microsleepMs": microsleep,
+        "distractionMs": int(_clamp(raw.get("distractionMs", 800), 500, 1500)),
+        "faceAbsentMs": int(_clamp(raw.get("faceAbsentMs", 2500), 1500, 5000)),
+        "earThreshold": round(_clamp(raw.get("earThreshold", 0.18), 0.15, 0.24), 3),
+        "yawDegrees": int(_clamp(raw.get("yawDegrees", 22), 15, 32)),
+        "pitchDownDegrees": int(_clamp(raw.get("pitchDownDegrees", -18), -26, -12)),
+    }
+
+
+def _serialize_alert(alert: SafetyAlert, driver_name: str, vehicle: str = "Vehicle") -> dict:
     metadata = {}
     if alert.ear_value is not None:
         metadata["ear"] = alert.ear_value
@@ -43,9 +92,12 @@ def _serialize_alert(alert: SafetyAlert, driver_name: str) -> dict:
 
     return {
         "id": alert.id,
+        "clientUuid": alert.client_uuid or alert.id,
         "sessionId": alert.session_id,
+        "tripId": alert.session_id,
         "sessionRef": alert.session_id,
         "timestamp": time_str,
+        "timestampIso": alert.timestamp.isoformat() if alert.timestamp else "",
         "time": time_str,
         "category": alert.category,
         "title": alert.title,
@@ -53,9 +105,14 @@ def _serialize_alert(alert: SafetyAlert, driver_name: str) -> dict:
         "detail": alert.description,
         "severity": alert.severity,
         "acknowledged": alert.acknowledged,
+        "driverAcknowledgedAt": alert.driver_acknowledged_at.isoformat() if alert.driver_acknowledged_at else None,
+        "adminTriageStatus": alert.admin_triage_status or "pending",
+        "triageNote": alert.triage_note,
         "driverId": alert.driver_id,
         "driverName": driver_name,
+        "vehicle": vehicle,
         "confidence": alert.confidence,
+        "syncStatus": "synced",
         "metrics": metrics_str,
         "metadata": metadata if metadata else None,
     }
@@ -64,17 +121,24 @@ def _serialize_alert(alert: SafetyAlert, driver_name: str) -> dict:
 def _serialize_session(session: DrivingSession, driver_name: str) -> dict:
     return {
         "id": session.id,
+        "clientUuid": session.client_uuid or session.id,
         "driverId": session.driver_id,
         "driverName": driver_name,
         "vehicle": session.vehicle,
         "startTime": session.start_time.strftime("%I:%M %p") if session.start_time else "",
+        "startTimeIso": session.start_time.isoformat() if session.start_time else "",
         "endTime": session.end_time.strftime("%I:%M %p") if session.end_time else None,
-        "durationMinutes": session.duration_minutes,
+        "endTimeIso": session.end_time.isoformat() if session.end_time else None,
+        "durationMinutes": session.duration_minutes or 0,
         "status": session.status,
-        "safetyScore": session.safety_score,
-        "alertCount": session.alert_count,
-        "criticalAlerts": session.critical_alerts,
-        "milesMonitored": session.miles_monitored,
+        "lifecycleState": session.lifecycle_state or ("completed" if session.status == "completed" else "active"),
+        "safetyState": session.safety_state or "normal",
+        "safetyScore": session.safety_score if session.safety_score is not None else 100,
+        "alertCount": session.alert_count or 0,
+        "criticalAlerts": session.critical_alerts or 0,
+        "mileage": round(float(session.miles_monitored or 0.0), 2),
+        "milesMonitored": round(float(session.miles_monitored or 0.0), 2),
+        "syncStatus": "synced",
     }
 
 
@@ -242,11 +306,16 @@ def get_driver_dashboard(
     return {
         "safetyScore": avg_score,
         "hasSessions": total_driver_sessions > 0,
+        "hasTrips": total_driver_sessions > 0,
         "totalSessions": total_driver_sessions,
         "sessionsToday": len(sessions_today),
+        "totalTripsToday": len(sessions_today),
         "totalSessionTime": total_time_today,
+        "driveMinutesToday": total_time_today,
         "milesProtected": round(total_miles, 1),
+        "milesToday": round(sum(s.miles_monitored or 0 for s in sessions_today), 1),
         "safetyFlags": alerts_today,
+        "alertsToday": alerts_today,
         "criticalAlertsToday": critical_alerts_today,
         "threatCount": threat_count,
         "fleetPercentile": percentile,
@@ -256,7 +325,9 @@ def get_driver_dashboard(
             "pitch": round(latest_telemetry.head_pitch, 1) if latest_telemetry and latest_telemetry.head_pitch is not None else None,
             "latencyMs": latest_telemetry.latency_ms if latest_telemetry and latest_telemetry.latency_ms is not None else 14,
         } if latest_telemetry else None,
-        "recentEvents": [_serialize_alert(a, user.name) for a in recent_alerts],
+        "lastTrip": _serialize_session(recent_sessions[0], user.name) if recent_sessions else None,
+        "recentEvents": [_serialize_alert(a, user.name, user.vehicle_id or "Vehicle") for a in recent_alerts],
+        "recentAlerts": [_serialize_alert(a, user.name, user.vehicle_id or "Vehicle") for a in recent_alerts[:3]],
         "recentSessions": [_serialize_session(s, user.name) for s in recent_sessions],
         "weeklyScoreTrend": weekly_trend,
         "hourlyFocus": hourly_focus,
@@ -468,21 +539,105 @@ def get_driver_reports(
         focus_pct = None
 
     drowsiness_alerts = len([a for a in all_alerts if a.category == "drowsiness"])
+    distraction_alerts = len([a for a in all_alerts if a.category == "distraction"])
+    face_absent_alerts = len([a for a in all_alerts if a.category == "face_absent"])
     fatigue_ratio = round(drowsiness_alerts / max(total_miles / 100.0, 1.0), 2) if total_miles > 0 else 0.0
     threat_violations = len([a for a in all_alerts if a.category == "weapon"])
 
     return {
         "hasData": total_sessions > 0 or len(all_alerts) > 0,
         "totalSessions": total_sessions,
+        "totalTrips": total_sessions,
         "totalHoursMonitored": total_hours,
         "totalMiles": total_miles,
         "weeklySafetyAverage": avg_score,
         "fatigueIncidentRatio": fatigue_ratio,
         "earStability": ear_stability,
-        "avgEar": round(avg_ear, 3) if avg_ear is not None else None,
-        "forwardFocusPct": focus_pct,
+        "avgEar": round(avg_ear, 3) if avg_ear is not None else 0.28,
+        "forwardFocusPct": focus_pct if focus_pct is not None else 100.0,
+        "drowsinessCount": drowsiness_alerts,
+        "distractionCount": distraction_alerts,
+        "faceAbsentCount": face_absent_alerts,
         "threatViolations": threat_violations,
         "dailyScores": weekly_scores,
         "hourlyAlerts": hourly_alerts,
         "csvRows": csv_rows,
     }
+
+
+@router.get("/preferences")
+def get_driver_preferences(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    pref = db.query(DriverPreference).filter(DriverPreference.user_id == user.id).first()
+    if not pref:
+        return DriverPreferencesPayload().model_dump()
+    return {
+        "preset": pref.preset,
+        "thresholds": json.loads(pref.thresholds_json),
+        "voicePromptsEnabled": pref.voice_prompts_enabled,
+        "chimeVolume": pref.chime_volume,
+        "hapticsEnabled": pref.haptics_enabled,
+        "autoNightMode": pref.auto_night_mode,
+        "optInMileage": pref.opt_in_mileage,
+    }
+
+
+@router.put("/preferences")
+def save_driver_preferences(
+    payload: DriverPreferencesPayload,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    clamped = _clamp_thresholds(payload.thresholds)
+    vol = max(0.0, min(1.0, float(payload.chimeVolume)))
+    pref = db.query(DriverPreference).filter(DriverPreference.user_id == user.id).first()
+    if not pref:
+        pref = DriverPreference(
+            user_id=user.id,
+            preset=payload.preset,
+            thresholds_json=json.dumps(clamped),
+            voice_prompts_enabled=payload.voicePromptsEnabled,
+            chime_volume=vol,
+            haptics_enabled=payload.hapticsEnabled,
+            auto_night_mode=payload.autoNightMode,
+            opt_in_mileage=payload.optInMileage,
+        )
+        db.add(pref)
+    else:
+        pref.preset = payload.preset
+        pref.thresholds_json = json.dumps(clamped)
+        pref.voice_prompts_enabled = payload.voicePromptsEnabled
+        pref.chime_volume = vol
+        pref.haptics_enabled = payload.hapticsEnabled
+        pref.auto_night_mode = payload.autoNightMode
+        pref.opt_in_mileage = payload.optInMileage
+
+    db.commit()
+    return {
+        "preset": pref.preset,
+        "thresholds": clamped,
+        "voicePromptsEnabled": pref.voice_prompts_enabled,
+        "chimeVolume": pref.chime_volume,
+        "hapticsEnabled": pref.haptics_enabled,
+        "autoNightMode": pref.auto_night_mode,
+        "optInMileage": pref.opt_in_mileage,
+    }
+
+
+@router.patch("/profile", response_model=UserResponse)
+def update_driver_profile(
+    payload: DriverProfilePatch,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.name and payload.name.strip():
+        user.name = payload.name.strip()[:100]
+    if payload.vehicle_id is not None:
+        user.vehicle_id = payload.vehicle_id.strip()[:100] or None
+    if payload.phone is not None:
+        user.phone = payload.phone.strip()[:32] or None
+    db.commit()
+    db.refresh(user)
+    return UserResponse.model_validate(user)

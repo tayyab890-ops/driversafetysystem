@@ -18,6 +18,8 @@ class RefreshToken(Base):
     )
     token_hash = Column(String(64), unique=True, nullable=False, index=True)
     user_id = Column(String(50), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(128), nullable=False, default="default", index=True)
+    platform = Column(String(20), nullable=False, default="web")
     expires_at = Column(DateTime(timezone=True), nullable=False)
     revoked = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

@@ -256,6 +256,11 @@ export class InferenceEngine {
     this.emitSnapshot();
   }
 
+  pushEncodedFrame(base64Jpeg: string): void {
+    if (!this.snapshot.isRunning || this.snapshot.isPaused || !base64Jpeg) return;
+    this.source.pushFrame(base64Jpeg);
+  }
+
   ingestFrame(obs: FrameObservation): void {
     if (!this.snapshot.isRunning || this.snapshot.isPaused) return;
 

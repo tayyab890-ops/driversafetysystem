@@ -28,6 +28,7 @@ class AdminCreateDriverRequest(BaseModel):
 
 def _serialize_alert_admin(alert: SafetyAlert, db: Session) -> dict:
     driver = db.query(User).filter(User.id == alert.driver_id).first()
+    sess = db.query(DrivingSession).filter(DrivingSession.id == alert.session_id).first()
     driver_name = driver.name if driver else "Unknown"
     metadata = {}
     if alert.ear_value is not None:
@@ -55,9 +56,12 @@ def _serialize_alert_admin(alert: SafetyAlert, db: Session) -> dict:
 
     return {
         "id": alert.id,
+        "clientUuid": alert.client_uuid or alert.id,
         "sessionId": alert.session_id,
+        "tripId": alert.session_id,
         "sessionRef": alert.session_id,
         "timestamp": time_str,
+        "timestampIso": alert.timestamp.isoformat() if alert.timestamp else "",
         "time": time_str,
         "category": alert.category,
         "title": alert.title,
@@ -65,9 +69,14 @@ def _serialize_alert_admin(alert: SafetyAlert, db: Session) -> dict:
         "detail": alert.description,
         "severity": alert.severity,
         "acknowledged": alert.acknowledged,
+        "driverAcknowledgedAt": alert.driver_acknowledged_at.isoformat() if alert.driver_acknowledged_at else None,
+        "adminTriageStatus": alert.admin_triage_status or "pending",
+        "triageNote": alert.triage_note,
         "driverId": alert.driver_id,
         "driverName": driver_name,
+        "vehicle": sess.vehicle if sess else "Vehicle",
         "confidence": alert.confidence,
+        "syncStatus": "synced",
         "metrics": metrics_str,
         "metadata": metadata if metadata else None,
     }
@@ -76,7 +85,6 @@ def _serialize_alert_admin(alert: SafetyAlert, db: Session) -> dict:
 def _serialize_session_admin(session: DrivingSession, db: Session) -> dict:
     driver = db.query(User).filter(User.id == session.driver_id).first()
     driver_name = driver.name if driver else "Unknown"
-    # Count flags per category for this session
     drowsiness_count = db.query(SafetyAlert).filter(
         SafetyAlert.session_id == session.id, SafetyAlert.category == "drowsiness"
     ).count()
@@ -86,18 +94,25 @@ def _serialize_session_admin(session: DrivingSession, db: Session) -> dict:
 
     return {
         "id": session.id,
+        "clientUuid": session.client_uuid or session.id,
         "driverId": session.driver_id,
         "driverName": driver_name,
         "driverAvatar": driver.avatar if driver else None,
         "vehicle": session.vehicle,
         "startTime": session.start_time.strftime("%I:%M %p") if session.start_time else "",
+        "startTimeIso": session.start_time.isoformat() if session.start_time else "",
         "endTime": session.end_time.strftime("%I:%M %p") if session.end_time else None,
-        "durationMinutes": session.duration_minutes,
+        "endTimeIso": session.end_time.isoformat() if session.end_time else None,
+        "durationMinutes": session.duration_minutes or 0,
         "status": session.status,
-        "safetyScore": session.safety_score,
-        "alertCount": session.alert_count,
-        "criticalAlerts": session.critical_alerts,
-        "milesMonitored": session.miles_monitored,
+        "lifecycleState": session.lifecycle_state or ("completed" if session.status == "completed" else "active"),
+        "safetyState": session.safety_state or "normal",
+        "safetyScore": session.safety_score if session.safety_score is not None else 100,
+        "alertCount": session.alert_count or 0,
+        "criticalAlerts": session.critical_alerts or 0,
+        "mileage": round(float(session.miles_monitored or 0.0), 2),
+        "milesMonitored": round(float(session.miles_monitored or 0.0), 2),
+        "syncStatus": "synced",
         "drowsinessFlags": drowsiness_count,
         "distractionFlags": distraction_count,
     }
@@ -196,9 +211,11 @@ def get_admin_dashboard(
     return {
         "enrolledDrivers": enrolled_drivers,
         "activeFeeds": active_feeds,
+        "activeTripsCount": len(active_sessions_q),
         "alertsToday": alerts_today,
         "drowsinessEvents": drowsiness_events,
         "distractionEvents": distraction_events,
+        "faceAbsentEvents": db.query(SafetyAlert).filter(SafetyAlert.category == "face_absent", SafetyAlert.timestamp >= today_start).count(),
         "threatDetections": threat_detections,
         "safetyViolations": safety_violations,
         "fleetSafetyScore": fleet_safety_score,
@@ -206,6 +223,7 @@ def get_admin_dashboard(
         "totalSessions": total_sessions_count,
         "resolvedAlertsToday": resolved_alerts_today,
         "activeSessions": [_serialize_session_admin(s, db) for s in active_sessions_q],
+        "activeTrips": [_serialize_session_admin(s, db) for s in active_sessions_q],
         "fleetTrend": fleet_trend,
         "priorityAlerts": [_serialize_alert_admin(a, db) for a in priority_alerts],
     }
@@ -242,13 +260,14 @@ def list_drivers(
             "id": d.id,
             "name": d.name,
             "email": d.email,
-            "phone": "N/A",
+            "phone": d.phone,
             "vehicle": d.vehicle_id or "Unassigned",
             "avatar": d.avatar,
             "status": "active" if active else "inactive" if not d.is_active else "offline",
             "isActive": d.is_active,
             "safetyScore": avg_score,
             "totalSessions": session_count,
+            "totalTrips": session_count,
             "totalHours": round(sum(s.duration_minutes for s in d_sessions) / 60.0, 1),
             "totalAlerts": alert_count,
             "memberSince": d.created_at.strftime("%Y-%m-%d") if d.created_at else "",
@@ -279,6 +298,7 @@ def create_driver_admin(
         hashed_password=hash_password(payload.password or "DriveGuard2026!"),
         role="driver",
         vehicle_id=payload.vehicle.strip() if payload.vehicle else None,
+        phone=payload.phone.strip() if payload.phone else None,
         is_active=True,
     )
     db.add(new_driver)
@@ -290,11 +310,12 @@ def create_driver_admin(
         "name": new_driver.name,
         "email": new_driver.email,
         "vehicle": new_driver.vehicle_id or "Unassigned",
-        "phone": payload.phone or "N/A",
+        "phone": new_driver.phone,
         "status": "offline",
         "isActive": True,
         "safetyScore": 100,
         "totalSessions": 0,
+        "totalTrips": 0,
         "totalHours": 0.0,
         "totalAlerts": 0,
         "memberSince": new_driver.created_at.strftime("%Y-%m-%d") if new_driver.created_at else "",
@@ -339,7 +360,12 @@ def get_driver_detail(
     if not driver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Driver not found")
 
-    sessions = db.query(DrivingSession).filter(DrivingSession.driver_id == driver_id).all()
+    sessions = (
+        db.query(DrivingSession)
+        .filter(DrivingSession.driver_id == driver_id)
+        .order_by(desc(DrivingSession.start_time))
+        .all()
+    )
     alerts = (
         db.query(SafetyAlert)
         .filter(SafetyAlert.driver_id == driver_id)
@@ -353,14 +379,19 @@ def get_driver_detail(
         "id": driver.id,
         "name": driver.name,
         "email": driver.email,
-        "vehicle": driver.vehicle_id,
+        "phone": driver.phone,
+        "vehicle": driver.vehicle_id or "Unassigned",
         "avatar": driver.avatar,
         "isActive": driver.is_active,
+        "safetyScore": avg_score,
         "memberSince": driver.created_at.strftime("%Y-%m-%d") if driver.created_at else "",
         "totalSessions": len(sessions),
+        "totalTrips": len(sessions),
+        "totalHours": round(sum(s.duration_minutes for s in sessions) / 60.0, 1),
         "avgSafetyScore": avg_score,
         "totalAlerts": db.query(SafetyAlert).filter(SafetyAlert.driver_id == driver_id).count(),
         "recentSessions": [_serialize_session_admin(s, db) for s in sessions[:5]],
+        "recentTrips": [_serialize_session_admin(s, db) for s in sessions[:5]],
         "recentAlerts": [_serialize_alert_admin(a, db) for a in alerts],
     }
 
@@ -423,6 +454,7 @@ def list_fleet_alerts(
     category: str = Query(None),
     severity: str = Query(None),
     acknowledged: bool = Query(None),
+    triage_status: str = Query(None),
 ):
     """Paginated fleet alerts with filters across all drivers."""
     query = db.query(SafetyAlert)
@@ -432,6 +464,8 @@ def list_fleet_alerts(
         query = query.filter(SafetyAlert.severity == severity)
     if acknowledged is not None:
         query = query.filter(SafetyAlert.acknowledged == acknowledged)
+    if triage_status and triage_status != "all":
+        query = query.filter(SafetyAlert.admin_triage_status == triage_status)
 
     total = query.count()
     offset = (page - 1) * limit
@@ -532,10 +566,13 @@ def get_fleet_analytics(
         "categoryDistribution": category_distribution,
         "hourlyViolationCurve": hourly_violation_curve,
         "fleetAttentionIndex": avg_attention,
+        "fleetSafetyScore": avg_attention,
         "totalHoursMonitored": total_hours,
         "criticalSeverityRatio": critical_ratio,
+        "criticalSeverityRatioNum": round((critical_alerts / max(total_alerts, 1)) * 100, 1),
         "threatClearances": threat_count,
         "totalAlerts": total_alerts,
         "totalSessions": len(all_sessions),
+        "totalTrips": len(all_sessions),
         "csvRows": csv_rows,
     }

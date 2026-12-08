@@ -11,6 +11,7 @@ try:
         PROJECT_NAME: str = "DriveGuard AI Backend"
         VERSION: str = "1.0.0"
         API_PREFIX: str = "/api"
+        ENV: str = os.getenv("ENV", "development")
 
         HOST: str = "0.0.0.0"
         PORT: int = 8000
@@ -22,11 +23,20 @@ try:
         ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
         REFRESH_TOKEN_EXPIRE_DAYS: int = 7
         COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "False").lower() in ("true", "1")
+        ENABLE_DEV_SIMULATION: bool = os.getenv("ENABLE_DEV_SIMULATION", "false").lower() in ("true", "1")
+        GOOGLE_CLIENT_IDS: str = os.getenv("GOOGLE_CLIENT_IDS", "")
+        APPLE_BUNDLE_ID: str = os.getenv("APPLE_BUNDLE_ID", "com.driveguardai.mobile")
+        MIN_IOS_VERSION: str = "1.0.0"
+        MIN_ANDROID_VERSION: str = "1.0.0"
 
         CORS_ORIGINS: List[str] = [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
             "http://localhost:3001",
+            "http://localhost:8081",
+            "http://127.0.0.1:8081",
+            "http://192.168.100.70:8081",
+            "http://192.168.1.98:8081",
         ]
 
         FRONTEND_URL: str = "http://localhost:3000"
@@ -52,6 +62,7 @@ except ImportError:
         PROJECT_NAME: str = "DriveGuard AI Backend"
         VERSION: str = "1.0.0"
         API_PREFIX: str = "/api"
+        ENV: str = os.getenv("ENV", "development")
 
         HOST: str = "0.0.0.0"
         PORT: int = 8000
@@ -63,11 +74,20 @@ except ImportError:
         ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
         REFRESH_TOKEN_EXPIRE_DAYS: int = 7
         COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", "False").lower() in ("true", "1")
+        ENABLE_DEV_SIMULATION: bool = os.getenv("ENABLE_DEV_SIMULATION", "false").lower() in ("true", "1")
+        GOOGLE_CLIENT_IDS: str = os.getenv("GOOGLE_CLIENT_IDS", "")
+        APPLE_BUNDLE_ID: str = os.getenv("APPLE_BUNDLE_ID", "com.driveguardai.mobile")
+        MIN_IOS_VERSION: str = "1.0.0"
+        MIN_ANDROID_VERSION: str = "1.0.0"
 
         CORS_ORIGINS: List[str] = [
             "http://localhost:3000",
             "http://127.0.0.1:3000",
             "http://localhost:3001",
+            "http://localhost:8081",
+            "http://127.0.0.1:8081",
+            "http://192.168.100.70:8081",
+            "http://192.168.1.98:8081",
         ]
 
         FRONTEND_URL: str = "http://localhost:3000"

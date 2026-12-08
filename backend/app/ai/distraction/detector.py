@@ -11,7 +11,7 @@ Design principles:
 """
 import logging
 import time
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 import numpy as np
 from backend.app.core.config import settings
 
@@ -34,7 +34,9 @@ class DistractionDetector:
         self.yaw_deviation_threshold = 22.0  # degrees deviation left or right (looking aside)
 
         self.consec_threshold = 8  # consecutive frames (~0.8s at 10-15fps) required to trigger alert
+        self.distraction_ms: float = 800.0
         self.consecutive_distracted_frames = 0
+        self.distracted_started_ms: Optional[float] = None
         self.last_alert_time = 0.0
         self.cooldown_seconds = 6.0  # Minimum gap before logging a *new* DB alert
 
@@ -85,7 +87,7 @@ class DistractionDetector:
 
         return False
 
-    def evaluate(self, yaw: float, pitch: float) -> Tuple[str, bool, str, bool]:
+    def evaluate(self, yaw: float, pitch: float, now_ms: Optional[float] = None) -> Tuple[str, bool, str, bool]:
         """
         Evaluate distraction from head pose angles relative to calibrated neutral.
         Returns: (status_string, is_distracted, severity, is_new_alert)
@@ -94,6 +96,7 @@ class DistractionDetector:
         - is_new_alert:   True only on the FIRST frame of a new alert episode (drives DB write).
         """
         now = time.time()
+        current_ms = now_ms if now_ms is not None else (time.monotonic() * 1000.0)
         self.last_yaw = yaw
         self.last_pitch = pitch
 
@@ -112,8 +115,11 @@ class DistractionDetector:
 
         if is_looking_down or is_looking_aside:
             self.consecutive_distracted_frames += 1
+            if self.distracted_started_ms is None:
+                self.distracted_started_ms = current_ms
+            elapsed_ms = max(0.0, current_ms - self.distracted_started_ms)
 
-            if self.consecutive_distracted_frames >= self.consec_threshold:
+            if elapsed_ms >= self.distraction_ms or self.consecutive_distracted_frames >= self.consec_threshold:
                 if is_looking_down:
                     status = "PHONE / DOWNWARD GAZE"
                     severity = "high"
@@ -155,6 +161,7 @@ class DistractionDetector:
                     f"(yaw_dev={yaw_dev:.1f}°, pitch_dev={pitch_dev:.1f}°)."
                 )
             self.consecutive_distracted_frames = 0
+            self.distracted_started_ms = None
             self.alert_active = False
             self.new_alert_fired = False
             # Reset cooldown so next distraction episode triggers fresh alert immediately
@@ -165,6 +172,7 @@ class DistractionDetector:
     def reset(self):
         """Reset all temporal counters and calibration state."""
         self.consecutive_distracted_frames = 0
+        self.distracted_started_ms = None
         self.last_alert_time = 0.0
         self.alert_active = False
         self.new_alert_fired = False

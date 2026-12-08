@@ -24,3 +24,4 @@ class AlertResponse(BaseModel):
 
 class AlertAcknowledgeRequest(BaseModel):
     note: Optional[str] = None
+    triage_status: Optional[str] = None

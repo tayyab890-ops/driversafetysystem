@@ -2,13 +2,15 @@
 DriveGuard AI — Main FastAPI Application
 Real-Time AI Computer Vision Driver Safety Telemetry & Dispatch Operations Backend
 """
+import time
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from backend.app.core.config import settings
-from backend.app.database.connection import engine
+from backend.app.database.connection import engine, SessionLocal
 from backend.app.database.base import Base
 
 # Import all models to ensure metadata registration
@@ -17,6 +19,7 @@ import backend.app.models.session  # noqa: F401
 import backend.app.models.alert  # noqa: F401
 import backend.app.models.telemetry  # noqa: F401
 import backend.app.models.refresh_token  # noqa: F401
+import backend.app.models.mobile_extensions  # noqa: F401
 
 # Import API routes
 from backend.app.api.routes.auth import router as auth_router
@@ -24,6 +27,7 @@ from backend.app.api.routes.driver import router as driver_router
 from backend.app.api.routes.admin import router as admin_router
 from backend.app.api.routes.sessions import router as sessions_router
 from backend.app.api.routes.alerts import router as alerts_router
+from backend.app.api.routes.billing_and_devices import router as billing_router
 
 # Import WebSocket handlers
 from backend.app.websocket.monitoring import (
@@ -75,6 +79,7 @@ app.include_router(driver_router, prefix=settings.API_PREFIX)
 app.include_router(admin_router, prefix=settings.API_PREFIX)
 app.include_router(sessions_router, prefix=settings.API_PREFIX)
 app.include_router(alerts_router, prefix=settings.API_PREFIX)
+app.include_router(billing_router, prefix=settings.API_PREFIX)
 
 
 # Mount WebSockets
@@ -84,13 +89,13 @@ async def ws_monitor_endpoint(websocket: WebSocket, session_id: str, token: str 
 
 
 @app.websocket("/ws/dashboard/driver/{user_id}")
-async def ws_driver_dashboard_endpoint(websocket: WebSocket, user_id: str):
-    await driver_dashboard_websocket(websocket, user_id)
+async def ws_driver_dashboard_endpoint(websocket: WebSocket, user_id: str, token: str = None):
+    await driver_dashboard_websocket(websocket, user_id, token)
 
 
 @app.websocket("/ws/dashboard/admin")
-async def ws_admin_dashboard_endpoint(websocket: WebSocket):
-    await admin_dashboard_websocket(websocket)
+async def ws_admin_dashboard_endpoint(websocket: WebSocket, token: str = None):
+    await admin_dashboard_websocket(websocket, token)
 
 
 @app.get("/")
@@ -106,10 +111,19 @@ def root():
 
 @app.get("/health")
 def health_check():
+    t0 = time.perf_counter()
+    db_ok = False
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+            db_ok = True
+    except Exception:
+        db_ok = False
+    db_ms = round((time.perf_counter() - t0) * 1000, 1)
     return {
-        "status": "healthy",
-        "gatewayLatencyMs": 14,
-        "edgeInference": "OPTIMAL",
+        "status": "healthy" if db_ok else "degraded",
+        "database": "connected" if db_ok else "unreachable",
+        "dbLatencyMs": db_ms,
         "version": settings.VERSION,
     }
 

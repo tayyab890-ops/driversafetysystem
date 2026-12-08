@@ -12,7 +12,7 @@ Design principles:
 """
 import logging
 import time
-from typing import Tuple
+from typing import Optional, Tuple
 import numpy as np
 from backend.app.core.config import settings
 
@@ -26,8 +26,12 @@ class DrowsinessDetector:
         self.mar_threshold: float = settings.MAR_YAWN_THRESHOLD  # 0.550
         self.consec_threshold: int = settings.EAR_CONSEC_FRAMES  # 15 frames (~1.1s at 14 FPS)
         self.microsleep_threshold: int = 25  # frames for microsleep (~1.8s at 14 FPS)
+        self.drowsy_ms: float = 1100.0
+        self.microsleep_ms: float = 1800.0
+        self.early_closure_ms: float = 350.0
 
         self.consecutive_low_frames: int = 0
+        self.low_ear_started_ms: Optional[float] = None
         self.consecutive_yawn_frames: int = 0
         self.last_alert_time: float = 0.0
         self.cooldown_seconds: float = 6.0  # Minimum gap before logging a *new* DB alert
@@ -41,8 +45,9 @@ class DrowsinessDetector:
         self.alert_active: bool = False
         # new_alert_fired: True after first DB alert fires for this episode (prevents duplicate DB writes)
         self.new_alert_fired: bool = False
+        self.new_microsleep_alert_fired: bool = False
 
-    def evaluate(self, ear: float, mar: float) -> Tuple[str, bool, str, bool]:
+    def evaluate(self, ear: float, mar: float, now_ms: Optional[float] = None) -> Tuple[str, bool, str, bool]:
         """
         Evaluate drowsiness from EAR and MAR.
         Returns: (status_string, is_drowsy, severity, is_new_alert)
@@ -57,23 +62,26 @@ class DrowsinessDetector:
         - Eyes reopen (ear >= threshold): counter resets to 0 immediately, episode ends.
         """
         now = time.time()
+        current_ms = now_ms if now_ms is not None else (time.monotonic() * 1000.0)
 
         # =====================================================================
         # 1. EYES OPEN (EAR >= Threshold)
         # =====================================================================
         if ear >= self.ear_threshold:
-            # Immediate reset of low frames counter upon eye reopening
+            # Immediate reset of low frames counter & timer upon eye reopening
             if self.consecutive_low_frames > 0:
                 self.consecutive_low_frames = 0
+            self.low_ear_started_ms = None
 
             # Log alert clearance and reset active state
-            if self.alert_active:
+            if self.alert_active or self.new_alert_fired or self.new_microsleep_alert_fired:
                 logger.info(
                     f"[DrowsinessDetector] Alert condition CLEARED: eyes reopened "
                     f"(EAR={ear:.3f} >= threshold {self.ear_threshold:.3f}). Counter reset to 0."
                 )
                 self.alert_active = False
                 self.new_alert_fired = False
+                self.new_microsleep_alert_fired = False
                 # Reset cooldown so next closure triggers fresh alert immediately
                 self.last_alert_time = 0.0
 
@@ -112,29 +120,33 @@ class DrowsinessDetector:
         # 2. EYES CLOSED / SUB-THRESHOLD (EAR < Threshold)
         # =====================================================================
         self.consecutive_low_frames += 1
+        if self.low_ear_started_ms is None:
+            self.low_ear_started_ms = current_ms
+        elapsed_ms = max(0.0, current_ms - self.low_ear_started_ms)
 
-        # Level 3: Microsleep (sustained closure >= 25 frames, ~1.8s)
-        if self.consecutive_low_frames >= self.microsleep_threshold:
+        # Level 3: Microsleep (sustained closure >= 1800ms or >= 25 frames)
+        if elapsed_ms >= self.microsleep_ms or self.consecutive_low_frames >= self.microsleep_threshold:
             status = "MICROSLEEP WARNING"
             severity = "critical"
             # Always maintain continuous drowsy state for audio loop
             self.alert_active = True
-            # Fire a new DB alert only once per episode, subject to cooldown
+            # Escalating to microsleep always fires a critical DB alert once per episode
             is_new_alert = False
-            if not self.new_alert_fired and (now - self.last_alert_time) >= self.cooldown_seconds:
+            if not self.new_microsleep_alert_fired:
                 is_new_alert = True
+                self.new_microsleep_alert_fired = True
                 self.new_alert_fired = True
                 self.last_alert_time = now
                 logger.warning(
                     f"[DrowsinessDetector] NEW ALERT: {status} | "
                     f"EAR={ear:.3f} < {self.ear_threshold:.3f} | "
-                    f"frames={self.consecutive_low_frames}"
+                    f"elapsed_ms={elapsed_ms:.0f}, frames={self.consecutive_low_frames}"
                 )
             self.last_status = status
             return status, True, severity, is_new_alert
 
-        # Level 2: Drowsiness (sustained closure >= 15 frames, ~1.1s)
-        if self.consecutive_low_frames >= self.consec_threshold:
+        # Level 2: Drowsiness (sustained closure >= 1100ms or >= 15 frames)
+        if elapsed_ms >= self.drowsy_ms or self.consecutive_low_frames >= self.consec_threshold:
             status = "DROWSINESS DETECTED"
             severity = "high"
             self.alert_active = True
@@ -146,13 +158,13 @@ class DrowsinessDetector:
                 logger.warning(
                     f"[DrowsinessDetector] NEW ALERT: {status} | "
                     f"EAR={ear:.3f} < {self.ear_threshold:.3f} | "
-                    f"frames={self.consecutive_low_frames}"
+                    f"elapsed_ms={elapsed_ms:.0f}, frames={self.consecutive_low_frames}"
                 )
             self.last_status = status
             return status, True, severity, is_new_alert
 
-        # Level 1: Early closure transition (5-14 frames) — visual indicator only, NO audio alert
-        if self.consecutive_low_frames >= 5:
+        # Level 1: Early closure transition (>= 350ms or 5-14 frames) — visual indicator only, NO audio alert
+        if elapsed_ms >= self.early_closure_ms or self.consecutive_low_frames >= 5:
             self.last_status = "EYES CLOSING"
             return "EYES CLOSING", False, "medium", False
 
@@ -163,6 +175,7 @@ class DrowsinessDetector:
     def reset(self):
         """Reset all temporal counters and calibration state."""
         self.consecutive_low_frames = 0
+        self.low_ear_started_ms = None
         self.consecutive_yawn_frames = 0
         self.last_alert_time = 0.0
         self.calibration_samples.clear()
@@ -172,3 +185,4 @@ class DrowsinessDetector:
         self.last_status = "ATTENTION NORMAL"
         self.alert_active = False
         self.new_alert_fired = False
+        self.new_microsleep_alert_fired = False

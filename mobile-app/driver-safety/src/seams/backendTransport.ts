@@ -3,6 +3,8 @@ import type {
   AccountRole,
   AdminDashboardData,
   AdminTriageStatus,
+  AlertCategory,
+  AlertSeverity,
   AnalyticsRange,
   ConsentRecord,
   DailyScorePoint,
@@ -16,8 +18,10 @@ import type {
   PaginatedResult,
   PlanEntitlement,
   SafetyAlert,
+  SafetyState,
   TelemetryPoint,
   Trip,
+  TripLifecycleState,
 } from '../domain/types';
 import {
   DEFAULT_DRIVER_PREFERENCES,
@@ -89,6 +93,7 @@ export interface BackendTransport {
   getDriverWeeklyReport(accessToken: string): Promise<DriverWeeklyReport>;
   acknowledgeAlert(accessToken: string, alertId: string): Promise<SafetyAlert>;
   syncTripBatch(accessToken: string, payload: TripSyncBatchPayload): Promise<Trip>;
+  startRemoteSession?(accessToken: string, vehicle?: string): Promise<{ sessionId: string }>;
 
   // Fleet Admin Domain
   getAdminDashboard(accessToken: string): Promise<AdminDashboardData>;
@@ -185,10 +190,109 @@ export class FastApiTransportAdapter implements BackendTransport {
     };
   }
 
-  async loginWithPassword(email: string, password: string): Promise<AuthResponsePayload> {
+  private mapTrip(raw: Record<string, unknown>): Trip {
+    const legacyStatus = String(raw.status ?? 'active');
+    let lifecycleState: TripLifecycleState;
+    if (raw.lifecycleState === 'active' || raw.lifecycleState === 'paused' || raw.lifecycleState === 'completed') {
+      lifecycleState = raw.lifecycleState;
+    } else if (legacyStatus === 'completed') {
+      lifecycleState = 'completed';
+    } else if (legacyStatus === 'paused') {
+      lifecycleState = 'paused';
+    } else {
+      lifecycleState = 'active';
+    }
+
+    const rawSafety = raw.safetyState;
+    const safetyState: SafetyState =
+      rawSafety === 'caution' || rawSafety === 'warning' || rawSafety === 'critical'
+        ? rawSafety
+        : legacyStatus === 'warning' || legacyStatus === 'critical'
+          ? legacyStatus
+          : 'normal';
+
+    return {
+      id: String(raw.id ?? ''),
+      clientUuid: String(raw.clientUuid ?? raw.id ?? ''),
+      driverId: String(raw.driverId ?? ''),
+      driverName: String(raw.driverName ?? 'Driver'),
+      vehicle: String(raw.vehicle ?? 'Primary Vehicle'),
+      startTime: String(raw.startTimeIso || raw.startTime || ''),
+      endTime: raw.endTimeIso
+        ? String(raw.endTimeIso)
+        : raw.endTime
+          ? String(raw.endTime)
+          : undefined,
+      durationMinutes: Number(raw.durationMinutes ?? 0),
+      lifecycleState,
+      safetyState,
+      safetyScore: Number(raw.safetyScore ?? 100),
+      mileage: Number(raw.mileage ?? raw.milesMonitored ?? 0),
+      alertCount: Number(raw.alertCount ?? 0),
+      criticalAlerts: Number(raw.criticalAlerts ?? 0),
+      syncStatus: 'synced',
+    };
+  }
+
+  private mapAlert(raw: Record<string, unknown>): SafetyAlert {
+    const rawCat = String(raw.category ?? 'drowsiness');
+    const category: AlertCategory =
+      rawCat === 'distraction' || rawCat === 'face_absent' ? rawCat : 'drowsiness';
+    const rawSev = String(raw.severity ?? 'medium');
+    const severity: AlertSeverity =
+      rawSev === 'low' || rawSev === 'high' || rawSev === 'critical' ? rawSev : 'medium';
+    const rawTriage = raw.adminTriageStatus;
+    const adminTriageStatus: AdminTriageStatus =
+      rawTriage === 'cleared' || rawTriage === 'escalated'
+        ? rawTriage
+        : raw.acknowledged
+          ? 'cleared'
+          : 'pending';
+
+    return {
+      id: String(raw.id ?? ''),
+      clientUuid: String(raw.clientUuid ?? raw.id ?? ''),
+      tripId: String(raw.tripId ?? raw.sessionId ?? ''),
+      driverId: String(raw.driverId ?? ''),
+      driverName: String(raw.driverName ?? 'Driver'),
+      vehicle: String(raw.vehicle ?? 'Vehicle'),
+      timestamp: String(raw.timestampIso || raw.timestamp || ''),
+      category,
+      title: String(raw.title ?? 'Safety Alert'),
+      description: String(raw.description ?? raw.detail ?? ''),
+      severity,
+      confidence: Number(raw.confidence ?? 0.9),
+      driverAcknowledgedAt: raw.driverAcknowledgedAt ? String(raw.driverAcknowledgedAt) : undefined,
+      adminTriageStatus,
+      triageNote: raw.triageNote ? String(raw.triageNote) : undefined,
+      syncStatus: 'synced',
+      metadata: (raw.metadata as SafetyAlert['metadata']) ?? undefined,
+    };
+  }
+
+  private mapDailyPoint(raw: Record<string, unknown>): DailyScorePoint {
+    const alertsSum =
+      raw.alerts !== undefined
+        ? Number(raw.alerts)
+        : Number(raw.drowsiness ?? 0) + Number(raw.distraction ?? 0) + Number(raw.other ?? 0);
+    return {
+      label: String(raw.label ?? raw.day ?? ''),
+      date: String(raw.date ?? ''),
+      score: Number(raw.score ?? raw.value ?? 100),
+      trips: Number(raw.trips ?? raw.sessions ?? 0),
+      alerts: alertsSum,
+    };
+  }
+
+  async loginWithPassword(email: string, password: string, deviceId: string): Promise<AuthResponsePayload> {
     const res = await this.request<Record<string, unknown>>('/api/auth/login', {
       method: 'POST',
-      body: { email: email.trim().toLowerCase(), password },
+      body: {
+        email: email.trim().toLowerCase(),
+        password,
+        device_id: deviceId,
+        platform: 'mobile',
+      },
     });
     return {
       accessToken: String(res.access_token),
@@ -219,6 +323,7 @@ export class FastApiTransportAdapter implements BackendTransport {
     email: string;
     password: string;
     vehicleId?: string;
+    deviceId: string;
   }): Promise<AuthResponsePayload> {
     const res = await this.request<Record<string, unknown>>('/api/auth/register', {
       method: 'POST',
@@ -228,6 +333,8 @@ export class FastApiTransportAdapter implements BackendTransport {
         password: input.password,
         role: 'driver',
         vehicle_id: input.vehicleId?.trim() || undefined,
+        device_id: input.deviceId,
+        platform: 'mobile',
       },
     });
     return {
@@ -305,7 +412,12 @@ export class FastApiTransportAdapter implements BackendTransport {
   }
 
   async getFleetPolicyBounds(): Promise<FleetPolicyBounds> {
-    return DEFAULT_FLEET_POLICY_BOUNDS;
+    try {
+      const cfg = await this.request<{ fleetPolicyBounds?: FleetPolicyBounds }>('/api/config/mobile');
+      return cfg.fleetPolicyBounds ?? DEFAULT_FLEET_POLICY_BOUNDS;
+    } catch {
+      return DEFAULT_FLEET_POLICY_BOUNDS;
+    }
   }
 
   async getDriverPreferences(accessToken: string): Promise<DriverPreferences> {
@@ -333,15 +445,36 @@ export class FastApiTransportAdapter implements BackendTransport {
   }
 
   async getDriverDashboard(accessToken: string): Promise<DriverDashboardData> {
-    return this.request('/api/driver/dashboard', { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>('/api/driver/dashboard', { token: accessToken });
+    const rawLast = (raw.lastTrip as Record<string, unknown> | null) ??
+      ((raw.recentSessions as Record<string, unknown>[] | undefined)?.[0] ?? null);
+    const rawAlerts = (raw.recentAlerts ?? raw.recentEvents ?? []) as Record<string, unknown>[];
+    const rawTrend = (raw.weeklyScoreTrend ?? []) as Record<string, unknown>[];
+
+    return {
+      safetyScore: Number(raw.safetyScore ?? 100),
+      hasTrips: Boolean(raw.hasTrips ?? raw.hasSessions),
+      totalTripsToday: Number(raw.totalTripsToday ?? raw.sessionsToday ?? 0),
+      driveMinutesToday: Number(raw.driveMinutesToday ?? raw.totalSessionTime ?? 0),
+      milesToday: Number(raw.milesToday ?? 0),
+      alertsToday: Number(raw.alertsToday ?? raw.safetyFlags ?? 0),
+      lastTrip: rawLast ? this.mapTrip(rawLast) : null,
+      recentAlerts: rawAlerts.map((a) => this.mapAlert(a)),
+      weeklyScoreTrend: rawTrend.map((p) => this.mapDailyPoint(p)),
+    };
   }
 
   async getDriverTrips(accessToken: string, page: number, limit: number): Promise<PaginatedResult<Trip>> {
-    const raw = await this.request<{ sessions: Trip[]; total: number; page: number; pages: number }>(
+    const raw = await this.request<{ sessions: Record<string, unknown>[]; total: number; page: number; pages: number }>(
       `/api/driver/sessions?page=${page}&limit=${limit}`,
       { token: accessToken },
     );
-    return { items: raw.sessions ?? [], total: raw.total ?? 0, page: raw.page ?? page, pages: raw.pages ?? 1 };
+    return {
+      items: (raw.sessions ?? []).map((t) => this.mapTrip(t)),
+      total: raw.total ?? 0,
+      page: raw.page ?? page,
+      pages: raw.pages ?? 1,
+    };
   }
 
   async getDriverAlerts(
@@ -351,35 +484,85 @@ export class FastApiTransportAdapter implements BackendTransport {
     const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
     if (params.category && params.category !== 'all') q.set('category', params.category);
     if (params.severity && params.severity !== 'all') q.set('severity', params.severity);
-    const raw = await this.request<{ events: SafetyAlert[]; total: number; page: number; pages: number }>(
+    const raw = await this.request<{ events: Record<string, unknown>[]; total: number; page: number; pages: number }>(
       `/api/driver/events?${q.toString()}`,
       { token: accessToken },
     );
-    return { items: raw.events ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+    return {
+      items: (raw.events ?? []).map((a) => this.mapAlert(a)),
+      total: raw.total ?? 0,
+      page: raw.page ?? params.page,
+      pages: raw.pages ?? 1,
+    };
   }
 
   async getDriverWeeklyReport(accessToken: string): Promise<DriverWeeklyReport> {
-    return this.request('/api/driver/reports', { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>('/api/driver/reports', { token: accessToken });
+    return {
+      hasData: Boolean(raw.hasData),
+      totalTrips: Number(raw.totalTrips ?? raw.totalSessions ?? 0),
+      totalHoursMonitored: Number(raw.totalHoursMonitored ?? 0),
+      totalMiles: Number(raw.totalMiles ?? 0),
+      weeklySafetyAverage: Number(raw.weeklySafetyAverage ?? 100),
+      fatigueIncidentRatio: Number(raw.fatigueIncidentRatio ?? 0),
+      avgEar: Number(raw.avgEar ?? 0.28),
+      forwardFocusPct: Number(raw.forwardFocusPct ?? 100),
+      drowsinessCount: Number(raw.drowsinessCount ?? 0),
+      distractionCount: Number(raw.distractionCount ?? 0),
+      faceAbsentCount: Number(raw.faceAbsentCount ?? 0),
+      dailyScores: ((raw.dailyScores ?? []) as Record<string, unknown>[]).map((p) => this.mapDailyPoint(p)),
+      hourlyAlerts: ((raw.hourlyAlerts ?? []) as Record<string, unknown>[]).map((h) => ({
+        label: String(h.label ?? ''),
+        count: Number(h.count ?? h.value ?? 0),
+      })),
+    };
   }
 
   async acknowledgeAlert(accessToken: string, alertId: string): Promise<SafetyAlert> {
-    return this.request(`/api/alerts/${alertId}/acknowledge`, {
+    const raw = await this.request<Record<string, unknown>>(`/api/alerts/${alertId}/acknowledge`, {
       method: 'PATCH',
       token: accessToken,
       body: {},
     });
+    return this.mapAlert(raw);
+  }
+
+  async startRemoteSession(accessToken: string, vehicle?: string): Promise<{ sessionId: string }> {
+    const raw = await this.request<{ sessionId?: string; id?: string }>('/api/sessions/start', {
+      method: 'POST',
+      token: accessToken,
+      body: { vehicle: vehicle || 'Mobile Cockpit Unit' },
+    });
+    return { sessionId: String(raw.sessionId ?? raw.id ?? '') };
   }
 
   async syncTripBatch(accessToken: string, payload: TripSyncBatchPayload): Promise<Trip> {
-    return this.request(`/api/sessions/${payload.trip.id}/events/batch`, {
+    const raw = await this.request<Record<string, unknown>>(`/api/sessions/${payload.trip.id}/events/batch`, {
       method: 'POST',
       token: accessToken,
       body: payload,
     });
+    return this.mapTrip(raw);
   }
 
   async getAdminDashboard(accessToken: string): Promise<AdminDashboardData> {
-    return this.request('/api/admin/dashboard', { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>('/api/admin/dashboard', { token: accessToken });
+    const rawTrips = (raw.activeTrips ?? raw.activeSessions ?? []) as Record<string, unknown>[];
+    const rawAlerts = (raw.priorityAlerts ?? []) as Record<string, unknown>[];
+    const rawTrend = (raw.fleetTrend ?? []) as Record<string, unknown>[];
+    return {
+      enrolledDrivers: Number(raw.enrolledDrivers ?? 0),
+      activeTripsCount: Number(raw.activeTripsCount ?? raw.activeFeeds ?? 0),
+      alertsToday: Number(raw.alertsToday ?? 0),
+      resolvedAlertsToday: Number(raw.resolvedAlertsToday ?? 0),
+      drowsinessEvents: Number(raw.drowsinessEvents ?? 0),
+      distractionEvents: Number(raw.distractionEvents ?? 0),
+      faceAbsentEvents: Number(raw.faceAbsentEvents ?? 0),
+      fleetSafetyScore: Number(raw.fleetSafetyScore ?? 100),
+      activeTrips: rawTrips.map((t) => this.mapTrip(t)),
+      priorityAlerts: rawAlerts.map((a) => this.mapAlert(a)),
+      fleetTrend: rawTrend.map((p) => this.mapDailyPoint(p)),
+    };
   }
 
   async getAdminTrips(
@@ -389,18 +572,24 @@ export class FastApiTransportAdapter implements BackendTransport {
     const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
     if (params.lifecycleState && params.lifecycleState !== 'all') q.set('status', params.lifecycleState);
     if (params.search) q.set('search', params.search);
-    const raw = await this.request<{ sessions: Trip[]; total: number; page: number; pages: number }>(
+    const raw = await this.request<{ sessions: Record<string, unknown>[]; total: number; page: number; pages: number }>(
       `/api/admin/sessions?${q.toString()}`,
       { token: accessToken },
     );
-    return { items: raw.sessions ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+    return {
+      items: (raw.sessions ?? []).map((t) => this.mapTrip(t)),
+      total: raw.total ?? 0,
+      page: raw.page ?? params.page,
+      pages: raw.pages ?? 1,
+    };
   }
 
   async stopTrip(accessToken: string, tripId: string): Promise<Trip> {
-    return this.request(`/api/sessions/${tripId}/stop`, {
+    const raw = await this.request<Record<string, unknown>>(`/api/sessions/${tripId}/stop`, {
       method: 'POST',
       token: accessToken,
     });
+    return this.mapTrip(raw);
   }
 
   async getAdminDrivers(
@@ -417,7 +606,24 @@ export class FastApiTransportAdapter implements BackendTransport {
   }
 
   async getAdminDriverDetail(accessToken: string, driverId: string): Promise<DriverDetail> {
-    return this.request(`/api/admin/drivers/${driverId}`, { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>(`/api/admin/drivers/${driverId}`, { token: accessToken });
+    const rawTrips = (raw.recentTrips ?? raw.recentSessions ?? []) as Record<string, unknown>[];
+    const rawAlerts = (raw.recentAlerts ?? []) as Record<string, unknown>[];
+    return {
+      id: String(raw.id ?? ''),
+      name: String(raw.name ?? ''),
+      email: String(raw.email ?? ''),
+      phone: raw.phone ? String(raw.phone) : undefined,
+      vehicle: String(raw.vehicle ?? 'Unassigned'),
+      isActive: raw.isActive !== false,
+      safetyScore: Number(raw.safetyScore ?? raw.avgSafetyScore ?? 100),
+      totalTrips: Number(raw.totalTrips ?? raw.totalSessions ?? 0),
+      totalHours: Number(raw.totalHours ?? 0),
+      totalAlerts: Number(raw.totalAlerts ?? 0),
+      memberSince: String(raw.memberSince ?? ''),
+      recentTrips: rawTrips.map((t) => this.mapTrip(t)),
+      recentAlerts: rawAlerts.map((a) => this.mapAlert(a)),
+    };
   }
 
   async enrollDriver(
@@ -447,11 +653,16 @@ export class FastApiTransportAdapter implements BackendTransport {
     if (params.category && params.category !== 'all') q.set('category', params.category);
     if (params.severity && params.severity !== 'all') q.set('severity', params.severity);
     if (params.triageStatus && params.triageStatus !== 'all') q.set('triage_status', params.triageStatus);
-    const raw = await this.request<{ alerts: SafetyAlert[]; total: number; page: number; pages: number }>(
+    const raw = await this.request<{ alerts: Record<string, unknown>[]; total: number; page: number; pages: number }>(
       `/api/admin/alerts?${q.toString()}`,
       { token: accessToken },
     );
-    return { items: raw.alerts ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+    return {
+      items: (raw.alerts ?? []).map((a) => this.mapAlert(a)),
+      total: raw.total ?? 0,
+      page: raw.page ?? params.page,
+      pages: raw.pages ?? 1,
+    };
   }
 
   async triageAlert(
@@ -461,15 +672,38 @@ export class FastApiTransportAdapter implements BackendTransport {
     note?: string,
   ): Promise<SafetyAlert> {
     const endpoint = status === 'escalated' ? `/api/alerts/${alertId}/escalate` : `/api/alerts/${alertId}/acknowledge`;
-    return this.request(endpoint, {
+    const raw = await this.request<Record<string, unknown>>(endpoint, {
       method: 'PATCH',
       token: accessToken,
       body: { note, triage_status: status },
     });
+    return this.mapAlert(raw);
   }
 
   async getAdminAnalytics(accessToken: string, range: AnalyticsRange): Promise<FleetAnalyticsData> {
-    return this.request(`/api/admin/analytics?time_range=${range}`, { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>(`/api/admin/analytics?time_range=${range}`, { token: accessToken });
+    const rawTrend = (raw.fleetScoreTrend ?? raw.scoreTrend ?? []) as Record<string, unknown>[];
+    const rawCats = (raw.categoryDistribution ?? raw.categoryBreakdown ?? []) as Record<string, unknown>[];
+    const rawHourly = (raw.hourlyViolationCurve ?? raw.hourlyCurve ?? []) as Record<string, unknown>[];
+    return {
+      range,
+      fleetSafetyScore: Number(raw.fleetSafetyScore ?? raw.fleetAttentionIndex ?? 100),
+      totalHoursMonitored: Number(raw.totalHoursMonitored ?? 0),
+      criticalSeverityRatio: Number(
+        raw.criticalSeverityRatioNum ?? (parseFloat(String(raw.criticalSeverityRatio ?? '0')) || 0),
+      ),
+      totalAlerts: Number(raw.totalAlerts ?? 0),
+      totalTrips: Number(raw.totalTrips ?? raw.totalSessions ?? 0),
+      scoreTrend: rawTrend.map((p) => this.mapDailyPoint(p)),
+      categoryBreakdown: rawCats.map((c) => ({
+        label: String(c.label ?? ''),
+        count: Number(c.count ?? c.value ?? 0),
+      })),
+      hourlyCurve: rawHourly.map((h) => ({
+        label: String(h.label ?? ''),
+        count: Number(h.count ?? h.value ?? 0),
+      })),
+    };
   }
 
   async registerPushToken(accessToken: string, token: string, platform: string): Promise<void> {
@@ -492,9 +726,15 @@ export class FastApiTransportAdapter implements BackendTransport {
       ws.onmessage = (msg) => {
         if (closed) return;
         try {
-          const parsed = JSON.parse(String(msg.data));
-          if (parsed?.type === 'alert_created' || parsed?.type === 'trip_updated') {
-            onEvent(parsed);
+          const parsed = JSON.parse(String(msg.data)) as {
+            type?: string;
+            alert?: Record<string, unknown>;
+            trip?: Record<string, unknown>;
+          };
+          if (parsed?.type === 'alert_created' && parsed.alert) {
+            onEvent({ type: 'alert_created', alert: this.mapAlert(parsed.alert) });
+          } else if (parsed?.type === 'trip_updated' && parsed.trip) {
+            onEvent({ type: 'trip_updated', trip: this.mapTrip(parsed.trip) });
           }
         } catch {
           // ignore malformed messages
@@ -1303,6 +1543,11 @@ export class InMemoryTransportAdapter implements BackendTransport {
   async registerPushToken(accessToken: string, token: string, platform: string): Promise<void> {
     const acc = this.requireAccount(accessToken);
     this.pushTokens.push({ accountId: acc.id, token, platform });
+  }
+
+  async startRemoteSession(accessToken: string, _vehicle?: string): Promise<{ sessionId: string }> {
+    this.requireAccount(accessToken);
+    return { sessionId: this.nextId('TRP-LOCAL') };
   }
 
   subscribeAdminFleet(

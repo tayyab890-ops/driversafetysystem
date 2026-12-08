@@ -16,6 +16,7 @@ class SafetyAlert(Base):
         primary_key=True,
         default=lambda: f"ALT-{uuid.uuid4().hex[:6].upper()}",
     )
+    client_uuid = Column(String(128), unique=True, nullable=True, index=True)
     session_id = Column(String(50), ForeignKey("driving_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     driver_id = Column(String(50), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     category = Column(String(50), nullable=False)  # 'drowsiness' | 'distraction' | 'weapon' | 'face_absent' | 'system'
@@ -24,6 +25,9 @@ class SafetyAlert(Base):
     severity = Column(String(20), default="medium")  # 'low' | 'medium' | 'high' | 'critical'
     confidence = Column(Float, default=0.90)
     acknowledged = Column(Boolean, default=False)
+    driver_acknowledged_at = Column(DateTime(timezone=True), nullable=True)
+    admin_triage_status = Column(String(20), nullable=False, default="pending")  # 'pending' | 'cleared' | 'escalated'
+    triage_note = Column(Text, nullable=True)
     ear_value = Column(Float, nullable=True)
     yaw_angle = Column(Float, nullable=True)
     pitch_angle = Column(Float, nullable=True)

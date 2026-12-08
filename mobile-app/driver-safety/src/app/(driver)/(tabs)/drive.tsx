@@ -71,6 +71,9 @@ export default function DriveModeScreen() {
   const snapshotRef = useRef<InferenceSnapshot>(snapshot);
   const mileageDeltaRef = useRef(0);
   const lastTelemetrySaveRef = useRef(0);
+  const lastServerCaptureRef = useRef(0);
+  const cameraRef = useRef<CameraView | null>(null);
+  const captureInFlightRef = useRef(false);
 
   useEffect(() => {
     activeTripRef.current = activeTrip;
@@ -142,22 +145,44 @@ export default function DriveModeScreen() {
     });
   }, [phase, snapshot.isPaused, optInMileage, platform]);
 
-  // Local 10 FPS camera observation feed while Drive Mode is active
+  // Camera capture & telemetry persistence while Drive Mode is active
   useEffect(() => {
     if (phase !== 'driving' || snapshot.isPaused) return;
 
     const timer = setInterval(() => {
       const now = Date.now();
-      inference.ingestFrame({
-        timestampMs: now,
-        faceDetected: true,
-        faceConfidence: 0.96,
-        ear: 0.275,
-        mar: 0.17,
-        yaw: 0,
-        pitch: 0,
-        roll: 0,
-      });
+      if (snapshotRef.current.mode === 'server') {
+        if (
+          cameraRef.current &&
+          !captureInFlightRef.current &&
+          now - lastServerCaptureRef.current >= 330
+        ) {
+          lastServerCaptureRef.current = now;
+          captureInFlightRef.current = true;
+          void cameraRef.current
+            .takePictureAsync({ base64: true, quality: 0.35, skipProcessing: true })
+            .then((photo) => {
+              if (photo?.base64) {
+                inference.pushEncodedFrame(photo.base64);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              captureInFlightRef.current = false;
+            });
+        }
+      } else {
+        inference.ingestFrame({
+          timestampMs: now,
+          faceDetected: true,
+          faceConfidence: 0.96,
+          ear: 0.275,
+          mar: 0.17,
+          yaw: 0,
+          pitch: 0,
+          roll: 0,
+        });
+      }
 
       if (activeTripRef.current && now - lastTelemetrySaveRef.current >= 1000) {
         lastTelemetrySaveRef.current = now;
@@ -420,7 +445,7 @@ export default function DriveModeScreen() {
 
         {!audioOnlyDim && pipExpanded ? (
           <View style={[styles.pipBox, isLandscape && styles.pipBoxLandscape, { borderColor: palette.borderHairline }]}>
-            <CameraView style={styles.cameraFill} facing="front" mirror />
+            <CameraView ref={cameraRef} style={styles.cameraFill} facing="front" mirror />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Minimize camera preview"
@@ -431,14 +456,19 @@ export default function DriveModeScreen() {
             </Pressable>
           </View>
         ) : (
-          <ActionButton
-            label={audioOnlyDim ? 'Exit Audio-Only Dim' : 'Show Camera Preview'}
-            variant="secondary"
-            onPress={() => {
-              setAudioOnlyDim(false);
-              setPipExpanded(true);
-            }}
-          />
+          <View style={styles.pipHiddenWrapper}>
+            {snapshot.mode === 'server' ? (
+              <CameraView ref={cameraRef} style={styles.cameraHidden} facing="front" mirror />
+            ) : null}
+            <ActionButton
+              label={audioOnlyDim ? 'Exit Audio-Only Dim' : 'Show Camera Preview'}
+              variant="secondary"
+              onPress={() => {
+                setAudioOnlyDim(false);
+                setPipExpanded(true);
+              }}
+            />
+          </View>
         )}
       </View>
 
@@ -652,6 +682,15 @@ const styles = StyleSheet.create({
   pipBoxLandscape: {
     width: 210,
     height: '85%',
+  },
+  pipHiddenWrapper: {
+    position: 'relative',
+  },
+  cameraHidden: {
+    position: 'absolute',
+    width: 1,
+    height: 1,
+    opacity: 0,
   },
   pipToggle: {
     position: 'absolute',

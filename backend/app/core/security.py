@@ -33,20 +33,23 @@ def hash_password(plain: str) -> str:
             return pwd_context.hash(plain)
         except Exception:
             pass
-    # Built-in PBKDF2-HMAC-SHA256 fallback
+    # Built-in PBKDF2-HMAC-SHA256 fallback (600,000 iterations per OWASP 2024+)
     salt = secrets.token_hex(16)
-    key = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt.encode("utf-8"), 100000)
-    return f"pbkdf2:sha256:100000${salt}${key.hex()}"
+    iterations = 600000
+    key = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt.encode("utf-8"), iterations)
+    return f"pbkdf2:sha256:{iterations}${salt}${key.hex()}"
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    """Verify a plain-text password against stored hash."""
+    """Verify a plain-text password against stored hash (supports legacy 100k & 600k PBKDF2)."""
     if hashed.startswith("pbkdf2:sha256:"):
         parts = hashed.split("$")
         if len(parts) == 3:
+            header_parts = parts[0].split(":")
+            iterations = int(header_parts[2]) if len(header_parts) >= 3 and header_parts[2].isdigit() else 100000
             salt = parts[1]
             stored_key = parts[2]
-            computed_key = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt.encode("utf-8"), 100000)
+            computed_key = hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), salt.encode("utf-8"), iterations)
             return hmac.compare_digest(stored_key, computed_key.hex())
     if USE_PASSLIB:
         try:
@@ -125,12 +128,12 @@ def decode_access_token(token: str) -> dict:
         payload_bytes = _b64url_decode(payload_b64)
         payload = json.loads(payload_bytes.decode("utf-8"))
 
-        # Check expiration
+        # Check expiration (reject tokens missing exp claim)
         exp = payload.get("exp")
-        if exp and exp < time.time():
+        if not exp or exp < time.time():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token has expired",
+                detail="Token has expired or is missing expiration",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 

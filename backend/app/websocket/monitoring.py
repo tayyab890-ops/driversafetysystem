@@ -4,6 +4,7 @@ Receives webcam frames from driver, processes through MediaPipe face mesh,
 drowsiness detector, distraction detector, and threat detector.
 Persists alerts, throttled telemetry, and session statistics to PostgreSQL.
 """
+import asyncio
 import json
 import base64
 import logging
@@ -26,6 +27,7 @@ from backend.app.ai.face_detection.processor import FaceMeshProcessor
 from backend.app.ai.drowsiness.detector import DrowsinessDetector
 from backend.app.ai.distraction.detector import DistractionDetector
 from backend.app.ai.threat_detection.detector import ThreatDetector
+from backend.app.core.config import settings
 from backend.app.core.security import decode_access_token
 
 logger = logging.getLogger("DriveGuardMonitor")
@@ -42,36 +44,39 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
     WebSocket endpoint for real-time monitoring.
     Client sends: {"frame": "<base64 JPEG>", "scenario": "normal"} or {"command": "ping"}
     Server responds with real MonitoringMetrics JSON and broadcasts alerts.
+    Validates JWT and session ownership BEFORE accepting the connection.
     """
-    await ws_manager.connect_monitor(websocket, session_id)
+    if not token:
+        await websocket.close(code=4001)
+        return
 
-    # Validate session and authentication
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=4001)
+        return
+
+    user_id = payload.get("sub")
+    user_role = payload.get("role")
+
+    # Validate session and ownership BEFORE accepting WebSocket
     db: Session = SessionLocal()
     try:
         session = db.query(DrivingSession).filter(DrivingSession.id == session_id).first()
         if not session:
-            await websocket.send_json({"type": "error", "message": "Session not found"})
             await websocket.close(code=4004)
             return
 
-        # If token provided, verify ownership
-        if token:
-            payload = decode_access_token(token)
-            if not payload:
-                logger.warning(f"Invalid token on monitor WS: session={session_id}")
-            else:
-                user_id = payload.get("sub")
-                user_role = payload.get("role")
-                if user_id != session.driver_id and user_role != "admin":
-                    await websocket.send_json({"type": "error", "message": "Unauthorized session access"})
-                    await websocket.close(code=4003)
-                    return
+        if user_id != session.driver_id and user_role != "admin":
+            await websocket.close(code=4003)
+            return
 
         driver = db.query(User).filter(User.id == session.driver_id).first()
         driver_name = driver.name if driver else "Commercial Driver"
         driver_id = session.driver_id
     finally:
         db.close()
+
+    await ws_manager.connect_monitor(websocket, session_id)
 
     frame_count = 0
     consecutive_face_lost_frames = 0
@@ -99,7 +104,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                 await websocket.send_json({"type": "pong"})
                 continue
 
-            if "scenario" in msg:
+            if "scenario" in msg and settings.ENABLE_DEV_SIMULATION:
                 active_scenario = msg["scenario"]
 
             frame_data = msg.get("frame")
@@ -108,28 +113,70 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
 
             frame_count += 1
 
-            # Decode frame and run AI pipeline
+            # Decode frame and run AI pipeline off the asyncio event loop
             try:
                 if "," in frame_data:
                     frame_data = frame_data.split(",", 1)[1]
 
                 img_bytes = base64.b64decode(frame_data)
 
-                # 1. Real Face Mesh Inference
-                face_result = face_processor.process_frame(img_bytes)
+                # 1. Real Face Mesh Inference on threadpool
+                face_result = await asyncio.to_thread(face_processor.process_frame, img_bytes)
 
-                # 2. Simulated scenario override if active
-                if active_scenario == "drowsy":
-                    face_result["face_detected"] = True
-                    face_result["ear"] = 0.125
-                    face_result["confidence"] = 0.98
-                elif active_scenario == "distracted":
-                    face_result["face_detected"] = True
-                    face_result["pitch"] = -25.0
-                    face_result["yaw"] = 32.0
-                    face_result["confidence"] = 0.96
+                # 2. Simulated scenario override if explicitly enabled for dev testing
+                if settings.ENABLE_DEV_SIMULATION:
+                    if active_scenario == "drowsy":
+                        face_result["face_detected"] = True
+                        face_result["ear"] = 0.125
+                        face_result["confidence"] = 0.98
+                    elif active_scenario == "distracted":
+                        face_result["face_detected"] = True
+                        face_result["pitch"] = -25.0
+                        face_result["yaw"] = 32.0
+                        face_result["confidence"] = 0.96
 
                 now = time.time()
+
+                if face_result.get("error"):
+                    await websocket.send_json({
+                        "type": "metrics",
+                        "fps": face_result.get("fps", 0.0),
+                        "latencyMs": face_result.get("latency_ms", 0),
+                        "faceDetected": False,
+                        "faceConfidence": 0.0,
+                        "safetyScore": 0,
+                        "safetyState": "error",
+                        "error": face_result["error"],
+                        "boundingBox": None,
+                        "drowsiness": {
+                            "eyeState": "open",
+                            "ear": 0.0,
+                            "yawnDetected": False,
+                            "blinkRatePerMin": 0,
+                            "confidence": 0.0,
+                            "status": f"PIPELINE ERROR ({face_result['error']})",
+                        },
+                        "distraction": {
+                            "headPose": "forward",
+                            "yaw": 0.0,
+                            "pitch": 0.0,
+                            "roll": 0.0,
+                            "confidence": 0.0,
+                            "status": "PIPELINE ERROR",
+                        },
+                        "weapon": {
+                            "detected": False,
+                            "objectClass": None,
+                            "confidence": 0.0,
+                            "requiresVerification": True,
+                            "severity": "low",
+                            "boundingBox": None,
+                            "status": "CABIN CLEAR",
+                            "available": threat_detector.available,
+                            "isSimulation": False,
+                        },
+                    })
+                    continue
 
                 if face_result["face_detected"]:
                     consecutive_face_lost_frames = 0
@@ -147,7 +194,10 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                     # Returns: (status, is_distracted[continuous], severity, is_new_alert[one-shot DB write])
                     distract_status, is_distracted, distract_severity, distract_new_alert = distraction_detector.evaluate(yaw, pitch)
                     # Threat evaluation
-                    threat_res = threat_detector.analyze_frame(img_bytes, simulate_scenario=active_scenario)
+                    threat_scenario = active_scenario if settings.ENABLE_DEV_SIMULATION else "normal"
+                    threat_res = await asyncio.to_thread(
+                        threat_detector.analyze_frame, img_bytes, simulate_scenario=threat_scenario
+                    )
 
                     # Composite Safety Score
                     safety_score = calculate_composite_safety_score(ear, pitch, yaw, mar)
@@ -239,92 +289,100 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         },
                     }
 
-                    # Trigger Alerts if thresholds crossed
-                    alert_to_save = None
+                    # Trigger Alerts independently without masking overlapping conditions
+                    alerts_to_save = []
                     if is_drowsy:
-                        # Update continuous state tracker (drives alert_cleared emission)
                         had_active_drowsy_alert = True
-                        # Only persist to DB on the first frame of a new alert episode
                         if drowsy_new_alert:
-                            alert_to_save = {
+                            alerts_to_save.append({
                                 "category": "drowsiness",
                                 "title": drowsy_status,
                                 "description": f"Prolonged eye closure detected (EAR: {ear:.3f}). Safety rating: {safety_score}/100.",
                                 "severity": drowsy_severity,
                                 "ear_value": ear,
-                            }
-                    elif is_distracted:
+                            })
+                    if is_distracted:
                         had_active_distract_alert = True
                         if distract_new_alert:
-                            alert_to_save = {
+                            alerts_to_save.append({
                                 "category": "distraction",
                                 "title": distract_status,
                                 "description": f"Gaze departure detected (Pitch: {pitch:.1f}°, Yaw: {yaw:.1f}°). Safety rating: {safety_score}/100.",
                                 "severity": distract_severity,
                                 "pitch_angle": pitch,
                                 "yaw_angle": yaw,
-                            }
-                    elif threat_res.get("detected"):
-                        alert_to_save = {
+                            })
+                    if threat_res.get("detected"):
+                        alerts_to_save.append({
                             "category": "weapon",
                             "title": "Weapon Candidate Frame",
                             "description": "Cabin visual silhouette candidate flagged for dispatcher verification.",
                             "severity": "critical",
                             "object_class": threat_res.get("objectClass", "weapon_candidate"),
-                        }
+                        })
 
-                    # Persist Alert to Database
-                    if alert_to_save:
+                    # Persist Alerts to Database
+                    if alerts_to_save:
                         alert_db = SessionLocal()
                         try:
-                            new_alert = SafetyAlert(
-                                session_id=session_id,
-                                driver_id=driver_id,
-                                category=alert_to_save["category"],
-                                title=alert_to_save["title"],
-                                description=alert_to_save["description"],
-                                severity=alert_to_save["severity"],
-                                confidence=confidence,
-                                ear_value=alert_to_save.get("ear_value"),
-                                yaw_angle=alert_to_save.get("yaw_angle"),
-                                pitch_angle=alert_to_save.get("pitch_angle"),
-                                object_class=alert_to_save.get("object_class"),
-                            )
-                            alert_db.add(new_alert)
-
                             ses = alert_db.query(DrivingSession).filter(DrivingSession.id == session_id).first()
+                            created_alerts = []
+                            for alert_to_save in alerts_to_save:
+                                new_alert = SafetyAlert(
+                                    session_id=session_id,
+                                    driver_id=driver_id,
+                                    category=alert_to_save["category"],
+                                    title=alert_to_save["title"],
+                                    description=alert_to_save["description"],
+                                    severity=alert_to_save["severity"],
+                                    confidence=confidence,
+                                    ear_value=alert_to_save.get("ear_value"),
+                                    yaw_angle=alert_to_save.get("yaw_angle"),
+                                    pitch_angle=alert_to_save.get("pitch_angle"),
+                                    object_class=alert_to_save.get("object_class"),
+                                )
+                                alert_db.add(new_alert)
+                                created_alerts.append(new_alert)
+                                if ses:
+                                    ses.alert_count = (ses.alert_count or 0) + 1
+                                    if alert_to_save["severity"] in ("high", "critical"):
+                                        ses.critical_alerts = (ses.critical_alerts or 0) + 1
+
                             if ses:
-                                ses.alert_count = (ses.alert_count or 0) + 1
-                                if alert_to_save["severity"] in ("high", "critical"):
-                                    ses.critical_alerts = (ses.critical_alerts or 0) + 1
                                 ses.safety_score = safety_score
-                                if safety_score < 70:
-                                    ses.status = "warning"
+                                # Keep lifecycle_state ("active"/"paused"/"completed") distinct from safety_state
                                 if safety_score < 50:
-                                    ses.status = "critical"
+                                    ses.safety_state = "critical"
+                                    if ses.lifecycle_state != "completed":
+                                        ses.status = "critical"
+                                elif safety_score < 70:
+                                    ses.safety_state = "warning"
+                                    if ses.lifecycle_state != "completed":
+                                        ses.status = "warning"
+                                else:
+                                    ses.safety_state = safety_state
 
                             alert_db.commit()
-                            alert_db.refresh(new_alert)
-
-                            # Broadcast alert to driver and admins
-                            alert_event = {
-                                "type": "alert_created",
-                                "alert": {
-                                    "id": new_alert.id,
-                                    "category": new_alert.category,
-                                    "title": new_alert.title,
-                                    "severity": new_alert.severity,
-                                    "timestamp": datetime.now(timezone.utc).strftime("%I:%M:%S %p"),
-                                    "driverName": driver_name,
-                                    "driverId": driver_id,
-                                    "sessionId": session_id,
-                                    "confidence": confidence,
-                                    "description": new_alert.description,
-                                },
-                            }
-                            await websocket.send_json(alert_event)
-                            await ws_manager.broadcast_to_driver(driver_id, alert_event)
-                            await ws_manager.broadcast_to_admins(alert_event)
+                            for new_alert in created_alerts:
+                                alert_db.refresh(new_alert)
+                                alert_event = {
+                                    "type": "alert_created",
+                                    "alert": {
+                                        "id": new_alert.id,
+                                        "category": new_alert.category,
+                                        "title": new_alert.title,
+                                        "severity": new_alert.severity,
+                                        "timestamp": datetime.now(timezone.utc).strftime("%I:%M:%S %p"),
+                                        "driverName": driver_name,
+                                        "driverId": driver_id,
+                                        "sessionId": session_id,
+                                        "confidence": confidence,
+                                        "description": new_alert.description,
+                                    },
+                                }
+                                await websocket.send_json(alert_event)
+                                await ws_manager.broadcast_to_driver(driver_id, alert_event)
+                                await ws_manager.broadcast_to_admins(alert_event)
                         except Exception as ex:
                             logger.error(f"Failed to persist alert: {ex}")
                         finally:
@@ -461,27 +519,39 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                 logger.error(f"Frame processing error: {e}")
                 await websocket.send_json({
                     "type": "metrics",
-                    "fps": 15.0,
-                    "latencyMs": 14,
+                    "fps": 0.0,
+                    "latencyMs": 0,
                     "faceDetected": False,
                     "faceConfidence": 0.0,
-                    "safetyScore": 90,
-                    "safetyState": "normal",
-                    "drowsiness": {"eyeState": "open", "ear": 0.28, "yawnDetected": False, "blinkRatePerMin": 18, "confidence": 0.0, "status": "ATTENTION NORMAL"},
-                    "distraction": {"headPose": "forward", "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "confidence": 0.0, "status": "FOCUSED ON ROAD"},
+                    "safetyScore": 0,
+                    "safetyState": "error",
+                    "error": "frame_processing_exception",
+                    "drowsiness": {"eyeState": "open", "ear": 0.0, "yawnDetected": False, "blinkRatePerMin": 0, "confidence": 0.0, "status": "PROCESSING ERROR"},
+                    "distraction": {"headPose": "forward", "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "confidence": 0.0, "status": "PROCESSING ERROR"},
                     "weapon": {"detected": False, "objectClass": None, "confidence": 0.0, "requiresVerification": True, "severity": "low"},
                 })
 
     except WebSocketDisconnect:
-        ws_manager.disconnect_monitor(websocket, session_id)
         logger.info(f"Monitor WS disconnected: session={session_id}")
     except Exception as e:
         logger.error(f"Monitor WS error: {e}")
+    finally:
         ws_manager.disconnect_monitor(websocket, session_id)
 
 
-async def driver_dashboard_websocket(websocket: WebSocket, user_id: str):
-    """WebSocket for driver dashboard real-time updates."""
+async def driver_dashboard_websocket(websocket: WebSocket, user_id: str, token: Optional[str] = None):
+    """WebSocket for driver dashboard real-time updates (JWT-authenticated)."""
+    if not token:
+        await websocket.close(code=4001)
+        return
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=4001)
+        return
+    if payload.get("sub") != user_id and payload.get("role") != "admin":
+        await websocket.close(code=4003)
+        return
+
     await ws_manager.connect_driver(websocket, user_id)
     try:
         while True:
@@ -489,13 +559,26 @@ async def driver_dashboard_websocket(websocket: WebSocket, user_id: str):
             if data == "ping":
                 await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
-        ws_manager.disconnect_driver(websocket, user_id)
+        pass
     except Exception:
+        pass
+    finally:
         ws_manager.disconnect_driver(websocket, user_id)
 
 
-async def admin_dashboard_websocket(websocket: WebSocket):
-    """WebSocket for admin fleet dashboard real-time updates."""
+async def admin_dashboard_websocket(websocket: WebSocket, token: Optional[str] = None):
+    """WebSocket for admin fleet dashboard real-time updates (admin JWT-authenticated)."""
+    if not token:
+        await websocket.close(code=4001)
+        return
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=4001)
+        return
+    if payload.get("role") != "admin":
+        await websocket.close(code=4003)
+        return
+
     await ws_manager.connect_admin(websocket)
     try:
         while True:
@@ -503,6 +586,8 @@ async def admin_dashboard_websocket(websocket: WebSocket):
             if data == "ping":
                 await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
-        ws_manager.disconnect_admin(websocket)
+        pass
     except Exception:
+        pass
+    finally:
         ws_manager.disconnect_admin(websocket)

@@ -15,8 +15,8 @@ export default function LoginScreen() {
   const { auth } = useAppModules();
   const { palette, isDark } = useCalmTheme();
 
-  const [email, setEmail] = useState('driver@driveguard.ai');
-  const [password, setPassword] = useState('Password123!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [appleAvailable, setAppleAvailable] = useState(false);
