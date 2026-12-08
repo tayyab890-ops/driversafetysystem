@@ -1,0 +1,1330 @@
+import type {
+  Account,
+  AccountRole,
+  AdminDashboardData,
+  AdminTriageStatus,
+  AnalyticsRange,
+  ConsentRecord,
+  DailyScorePoint,
+  DriverDashboardData,
+  DriverDetail,
+  DriverPreferences,
+  DriverSummary,
+  DriverWeeklyReport,
+  FleetAnalyticsData,
+  FleetPolicyBounds,
+  PaginatedResult,
+  PlanEntitlement,
+  SafetyAlert,
+  TelemetryPoint,
+  Trip,
+} from '../domain/types';
+import {
+  DEFAULT_DRIVER_PREFERENCES,
+  DEFAULT_FLEET_POLICY_BOUNDS,
+} from '../domain/defaults';
+
+export class TransportHttpError extends Error {
+  public readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = 'TransportHttpError';
+  }
+}
+
+export interface AuthResponsePayload {
+  accessToken: string;
+  refreshToken: string;
+  account: Account;
+}
+
+export interface TripSyncBatchPayload {
+  trip: Trip;
+  telemetry: TelemetryPoint[];
+  alerts: SafetyAlert[];
+}
+
+export interface BackendTransport {
+  // Authentication & Compliance
+  loginWithPassword(email: string, password: string, deviceId: string): Promise<AuthResponsePayload>;
+  loginWithOAuth(
+    provider: 'google' | 'apple',
+    idToken: string,
+    deviceId: string,
+    profileHint?: { email?: string; name?: string },
+  ): Promise<AuthResponsePayload>;
+  registerDriver(input: {
+    name: string;
+    email: string;
+    password: string;
+    vehicleId?: string;
+    deviceId: string;
+  }): Promise<AuthResponsePayload>;
+  refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload>;
+  logoutSession(refreshToken: string, accessToken: string): Promise<void>;
+  getMe(accessToken: string): Promise<Account>;
+  requestPasswordReset(email: string): Promise<{ message: string }>;
+  completePasswordReset(email: string, code: string, newPassword: string): Promise<void>;
+  changePassword(accessToken: string, currentPassword: string, newPassword: string): Promise<void>;
+  recordConsent(accessToken: string, consent: ConsentRecord): Promise<void>;
+  deleteAccount(accessToken: string, passwordOrToken?: string): Promise<void>;
+
+  // Driver Domain & Read-Only Plan Entitlement
+  getPlanEntitlement(accessToken: string): Promise<PlanEntitlement>;
+  getFleetPolicyBounds(accessToken: string): Promise<FleetPolicyBounds>;
+  getDriverPreferences(accessToken: string): Promise<DriverPreferences>;
+  saveDriverPreferences(accessToken: string, prefs: DriverPreferences): Promise<DriverPreferences>;
+  updateDriverProfile(
+    accessToken: string,
+    patch: { name?: string; vehicleId?: string; phone?: string },
+  ): Promise<Account>;
+  getDriverDashboard(accessToken: string): Promise<DriverDashboardData>;
+  getDriverTrips(accessToken: string, page: number, limit: number): Promise<PaginatedResult<Trip>>;
+  getDriverAlerts(
+    accessToken: string,
+    params: { page: number; limit: number; category?: string; severity?: string },
+  ): Promise<PaginatedResult<SafetyAlert>>;
+  getDriverWeeklyReport(accessToken: string): Promise<DriverWeeklyReport>;
+  acknowledgeAlert(accessToken: string, alertId: string): Promise<SafetyAlert>;
+  syncTripBatch(accessToken: string, payload: TripSyncBatchPayload): Promise<Trip>;
+
+  // Fleet Admin Domain
+  getAdminDashboard(accessToken: string): Promise<AdminDashboardData>;
+  getAdminTrips(
+    accessToken: string,
+    params: { page: number; limit: number; lifecycleState?: string; search?: string },
+  ): Promise<PaginatedResult<Trip>>;
+  stopTrip(accessToken: string, tripId: string): Promise<Trip>;
+  getAdminDrivers(
+    accessToken: string,
+    params: { page: number; limit: number; search?: string },
+  ): Promise<PaginatedResult<DriverSummary>>;
+  getAdminDriverDetail(accessToken: string, driverId: string): Promise<DriverDetail>;
+  enrollDriver(
+    accessToken: string,
+    input: { name: string; email: string; phone?: string; vehicle?: string },
+  ): Promise<DriverSummary>;
+  toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }>;
+  getAdminAlerts(
+    accessToken: string,
+    params: {
+      page: number;
+      limit: number;
+      category?: string;
+      severity?: string;
+      triageStatus?: string;
+    },
+  ): Promise<PaginatedResult<SafetyAlert>>;
+  triageAlert(
+    accessToken: string,
+    alertId: string,
+    status: Exclude<AdminTriageStatus, 'pending'>,
+    note?: string,
+  ): Promise<SafetyAlert>;
+  getAdminAnalytics(accessToken: string, range: AnalyticsRange): Promise<FleetAnalyticsData>;
+  registerPushToken(accessToken: string, token: string, platform: string): Promise<void>;
+  subscribeAdminFleet(
+    accessToken: string,
+    onEvent: (event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void,
+  ): () => void;
+}
+
+export class FastApiTransportAdapter implements BackendTransport {
+  private readonly baseUrl: string;
+
+  constructor(baseUrl: string) {
+    this.baseUrl = baseUrl;
+  }
+
+  private async request<T>(
+    path: string,
+    options: {
+      method?: string;
+      token?: string;
+      body?: unknown;
+    } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (options.token) {
+      headers.Authorization = `Bearer ${options.token}`;
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : Array.isArray(data?.detail)
+            ? data.detail.map((d: { msg?: string }) => d.msg ?? 'Validation error').join(', ')
+            : `Request failed (${res.status})`;
+      throw new TransportHttpError(res.status, detail);
+    }
+    return data as T;
+  }
+
+  private mapAccount(raw: Record<string, unknown>): Account {
+    return {
+      id: String(raw.id),
+      name: String(raw.name),
+      email: String(raw.email),
+      role: (raw.role === 'admin' ? 'admin' : 'driver') as AccountRole,
+      vehicleId: raw.vehicle_id ? String(raw.vehicle_id) : undefined,
+      phone: raw.phone ? String(raw.phone) : undefined,
+      avatar: raw.avatar ? String(raw.avatar) : undefined,
+      isActive: raw.is_active !== false,
+    };
+  }
+
+  async loginWithPassword(email: string, password: string): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/login', {
+      method: 'POST',
+      body: { email: email.trim().toLowerCase(), password },
+    });
+    return {
+      accessToken: String(res.access_token),
+      refreshToken: String(res.refresh_token),
+      account: this.mapAccount(res.user as Record<string, unknown>),
+    };
+  }
+
+  async loginWithOAuth(
+    provider: 'google' | 'apple',
+    idToken: string,
+    deviceId: string,
+    profileHint?: { email?: string; name?: string },
+  ): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>(`/api/auth/oauth/${provider}`, {
+      method: 'POST',
+      body: { id_token: idToken, device_id: deviceId, ...profileHint },
+    });
+    return {
+      accessToken: String(res.access_token),
+      refreshToken: String(res.refresh_token),
+      account: this.mapAccount(res.user as Record<string, unknown>),
+    };
+  }
+
+  async registerDriver(input: {
+    name: string;
+    email: string;
+    password: string;
+    vehicleId?: string;
+  }): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: input.name.trim(),
+        email: input.email.trim().toLowerCase(),
+        password: input.password,
+        role: 'driver',
+        vehicle_id: input.vehicleId?.trim() || undefined,
+      },
+    });
+    return {
+      accessToken: String(res.access_token),
+      refreshToken: String(res.refresh_token),
+      account: this.mapAccount(res.user as Record<string, unknown>),
+    };
+  }
+
+  async refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/refresh', {
+      method: 'POST',
+      body: { refresh_token: refreshToken, device_id: deviceId },
+    });
+    return {
+      accessToken: String(res.access_token),
+      refreshToken: String(res.refresh_token),
+      account: this.mapAccount(res.user as Record<string, unknown>),
+    };
+  }
+
+  async logoutSession(refreshToken: string, accessToken: string): Promise<void> {
+    await this.request('/api/auth/logout', {
+      method: 'POST',
+      token: accessToken,
+      body: { refresh_token: refreshToken },
+    });
+  }
+
+  async getMe(accessToken: string): Promise<Account> {
+    const raw = await this.request<Record<string, unknown>>('/api/auth/me', { token: accessToken });
+    return this.mapAccount(raw);
+  }
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    return this.request('/api/auth/forgot-password', {
+      method: 'POST',
+      body: { email: email.trim().toLowerCase() },
+    });
+  }
+
+  async completePasswordReset(email: string, code: string, newPassword: string): Promise<void> {
+    await this.request('/api/auth/reset-password', {
+      method: 'POST',
+      body: { email: email.trim().toLowerCase(), code, new_password: newPassword },
+    });
+  }
+
+  async changePassword(accessToken: string, currentPassword: string, newPassword: string): Promise<void> {
+    await this.request('/api/auth/change-password', {
+      method: 'POST',
+      token: accessToken,
+      body: { current_password: currentPassword, new_password: newPassword },
+    });
+  }
+
+  async recordConsent(accessToken: string, consent: ConsentRecord): Promise<void> {
+    await this.request('/api/auth/consent', {
+      method: 'POST',
+      token: accessToken,
+      body: consent,
+    });
+  }
+
+  async deleteAccount(accessToken: string, passwordOrToken?: string): Promise<void> {
+    await this.request('/api/auth/account', {
+      method: 'DELETE',
+      token: accessToken,
+      body: { verification: passwordOrToken },
+    });
+  }
+
+  async getPlanEntitlement(accessToken: string): Promise<PlanEntitlement> {
+    return this.request('/api/billing/status', { token: accessToken });
+  }
+
+  async getFleetPolicyBounds(): Promise<FleetPolicyBounds> {
+    return DEFAULT_FLEET_POLICY_BOUNDS;
+  }
+
+  async getDriverPreferences(accessToken: string): Promise<DriverPreferences> {
+    return this.request('/api/driver/preferences', { token: accessToken });
+  }
+
+  async saveDriverPreferences(accessToken: string, prefs: DriverPreferences): Promise<DriverPreferences> {
+    return this.request('/api/driver/preferences', {
+      method: 'PUT',
+      token: accessToken,
+      body: prefs,
+    });
+  }
+
+  async updateDriverProfile(
+    accessToken: string,
+    patch: { name?: string; vehicleId?: string; phone?: string },
+  ): Promise<Account> {
+    const raw = await this.request<Record<string, unknown>>('/api/driver/profile', {
+      method: 'PATCH',
+      token: accessToken,
+      body: { name: patch.name, vehicle_id: patch.vehicleId, phone: patch.phone },
+    });
+    return this.mapAccount(raw);
+  }
+
+  async getDriverDashboard(accessToken: string): Promise<DriverDashboardData> {
+    return this.request('/api/driver/dashboard', { token: accessToken });
+  }
+
+  async getDriverTrips(accessToken: string, page: number, limit: number): Promise<PaginatedResult<Trip>> {
+    const raw = await this.request<{ sessions: Trip[]; total: number; page: number; pages: number }>(
+      `/api/driver/sessions?page=${page}&limit=${limit}`,
+      { token: accessToken },
+    );
+    return { items: raw.sessions ?? [], total: raw.total ?? 0, page: raw.page ?? page, pages: raw.pages ?? 1 };
+  }
+
+  async getDriverAlerts(
+    accessToken: string,
+    params: { page: number; limit: number; category?: string; severity?: string },
+  ): Promise<PaginatedResult<SafetyAlert>> {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
+    if (params.category && params.category !== 'all') q.set('category', params.category);
+    if (params.severity && params.severity !== 'all') q.set('severity', params.severity);
+    const raw = await this.request<{ events: SafetyAlert[]; total: number; page: number; pages: number }>(
+      `/api/driver/events?${q.toString()}`,
+      { token: accessToken },
+    );
+    return { items: raw.events ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+  }
+
+  async getDriverWeeklyReport(accessToken: string): Promise<DriverWeeklyReport> {
+    return this.request('/api/driver/reports', { token: accessToken });
+  }
+
+  async acknowledgeAlert(accessToken: string, alertId: string): Promise<SafetyAlert> {
+    return this.request(`/api/alerts/${alertId}/acknowledge`, {
+      method: 'PATCH',
+      token: accessToken,
+      body: {},
+    });
+  }
+
+  async syncTripBatch(accessToken: string, payload: TripSyncBatchPayload): Promise<Trip> {
+    return this.request(`/api/sessions/${payload.trip.id}/events/batch`, {
+      method: 'POST',
+      token: accessToken,
+      body: payload,
+    });
+  }
+
+  async getAdminDashboard(accessToken: string): Promise<AdminDashboardData> {
+    return this.request('/api/admin/dashboard', { token: accessToken });
+  }
+
+  async getAdminTrips(
+    accessToken: string,
+    params: { page: number; limit: number; lifecycleState?: string; search?: string },
+  ): Promise<PaginatedResult<Trip>> {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
+    if (params.lifecycleState && params.lifecycleState !== 'all') q.set('status', params.lifecycleState);
+    if (params.search) q.set('search', params.search);
+    const raw = await this.request<{ sessions: Trip[]; total: number; page: number; pages: number }>(
+      `/api/admin/sessions?${q.toString()}`,
+      { token: accessToken },
+    );
+    return { items: raw.sessions ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+  }
+
+  async stopTrip(accessToken: string, tripId: string): Promise<Trip> {
+    return this.request(`/api/sessions/${tripId}/stop`, {
+      method: 'POST',
+      token: accessToken,
+    });
+  }
+
+  async getAdminDrivers(
+    accessToken: string,
+    params: { page: number; limit: number; search?: string },
+  ): Promise<PaginatedResult<DriverSummary>> {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
+    if (params.search) q.set('search', params.search);
+    const raw = await this.request<{ drivers: DriverSummary[]; total: number; page: number; pages: number }>(
+      `/api/admin/drivers?${q.toString()}`,
+      { token: accessToken },
+    );
+    return { items: raw.drivers ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+  }
+
+  async getAdminDriverDetail(accessToken: string, driverId: string): Promise<DriverDetail> {
+    return this.request(`/api/admin/drivers/${driverId}`, { token: accessToken });
+  }
+
+  async enrollDriver(
+    accessToken: string,
+    input: { name: string; email: string; phone?: string; vehicle?: string },
+  ): Promise<DriverSummary> {
+    const raw = await this.request<{ driver: DriverSummary }>('/api/admin/drivers', {
+      method: 'POST',
+      token: accessToken,
+      body: input,
+    });
+    return raw.driver;
+  }
+
+  async toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }> {
+    return this.request(`/api/admin/drivers/${driverId}/status`, {
+      method: 'PATCH',
+      token: accessToken,
+    });
+  }
+
+  async getAdminAlerts(
+    accessToken: string,
+    params: { page: number; limit: number; category?: string; severity?: string; triageStatus?: string },
+  ): Promise<PaginatedResult<SafetyAlert>> {
+    const q = new URLSearchParams({ page: String(params.page), limit: String(params.limit) });
+    if (params.category && params.category !== 'all') q.set('category', params.category);
+    if (params.severity && params.severity !== 'all') q.set('severity', params.severity);
+    if (params.triageStatus && params.triageStatus !== 'all') q.set('triage_status', params.triageStatus);
+    const raw = await this.request<{ alerts: SafetyAlert[]; total: number; page: number; pages: number }>(
+      `/api/admin/alerts?${q.toString()}`,
+      { token: accessToken },
+    );
+    return { items: raw.alerts ?? [], total: raw.total ?? 0, page: raw.page ?? params.page, pages: raw.pages ?? 1 };
+  }
+
+  async triageAlert(
+    accessToken: string,
+    alertId: string,
+    status: Exclude<AdminTriageStatus, 'pending'>,
+    note?: string,
+  ): Promise<SafetyAlert> {
+    const endpoint = status === 'escalated' ? `/api/alerts/${alertId}/escalate` : `/api/alerts/${alertId}/acknowledge`;
+    return this.request(endpoint, {
+      method: 'PATCH',
+      token: accessToken,
+      body: { note, triage_status: status },
+    });
+  }
+
+  async getAdminAnalytics(accessToken: string, range: AnalyticsRange): Promise<FleetAnalyticsData> {
+    return this.request(`/api/admin/analytics?time_range=${range}`, { token: accessToken });
+  }
+
+  async registerPushToken(accessToken: string, token: string, platform: string): Promise<void> {
+    await this.request('/api/devices/push-token', {
+      method: 'POST',
+      token: accessToken,
+      body: { token, platform },
+    });
+  }
+
+  subscribeAdminFleet(
+    accessToken: string,
+    onEvent: (event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void,
+  ): () => void {
+    const wsBase = this.baseUrl.replace(/^http/, 'ws');
+    let closed = false;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(`${wsBase}/ws/dashboard/admin?token=${encodeURIComponent(accessToken)}`);
+      ws.onmessage = (msg) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(String(msg.data));
+          if (parsed?.type === 'alert_created' || parsed?.type === 'trip_updated') {
+            onEvent(parsed);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+    } catch {
+      // ignore WS failure on offline
+    }
+    return () => {
+      closed = true;
+      ws?.close();
+    };
+  }
+}
+
+interface StoredAccount extends Account {
+  password: string;
+}
+
+/**
+ * Stateful in-memory adapter enabling Phase 1 mobile-first execution (per ADR-0002)
+ * and fast, deterministic automated tests without requiring a running backend server.
+ */
+export class InMemoryTransportAdapter implements BackendTransport {
+  private accounts = new Map<string, StoredAccount>();
+  private tokens = new Map<string, { accountId: string; kind: 'access' | 'refresh'; deviceId: string }>();
+  private preferences = new Map<string, DriverPreferences>();
+  private entitlements = new Map<string, PlanEntitlement>();
+  private consents = new Map<string, ConsentRecord[]>();
+  private trips = new Map<string, Trip>();
+  private alerts = new Map<string, SafetyAlert>();
+  private resetCodes = new Map<string, string>();
+  private fleetListeners = new Set<(event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void>();
+  private seq = 100;
+
+  public refreshCallCount = 0;
+  public pushTokens: { accountId: string; token: string; platform: string }[] = [];
+  public policyBounds: FleetPolicyBounds = { ...DEFAULT_FLEET_POLICY_BOUNDS };
+
+  constructor() {
+    this.seedInitialData();
+  }
+
+  private nextId(prefix: string): string {
+    this.seq += 1;
+    return `${prefix}-${this.seq}`;
+  }
+
+  private seedInitialData(): void {
+    const driverId = 'USR-DRV-01';
+    const driver2Id = 'USR-DRV-02';
+    const adminId = 'USR-ADM-01';
+
+    this.accounts.set(driverId, {
+      id: driverId,
+      name: 'Alex Mercer',
+      email: 'driver@driveguard.ai',
+      password: 'Password123!',
+      role: 'driver',
+      vehicleId: 'TRK-402',
+      phone: '+1-555-0142',
+      isActive: true,
+      memberSince: 'January 2026',
+    });
+    this.accounts.set(driver2Id, {
+      id: driver2Id,
+      name: 'Maya Lin',
+      email: 'maya.lin@driveguard.ai',
+      password: 'Password123!',
+      role: 'driver',
+      vehicleId: 'VAN-118',
+      phone: '+1-555-0198',
+      isActive: true,
+      memberSince: 'March 2026',
+    });
+    this.accounts.set(adminId, {
+      id: adminId,
+      name: 'Sarah Jenkins',
+      email: 'admin@driveguard.ai',
+      password: 'Password123!',
+      role: 'admin',
+      phone: '+1-555-0100',
+      isActive: true,
+      memberSince: 'January 2026',
+    });
+
+    this.entitlements.set(driverId, {
+      tier: 'free',
+      freeTripsUsed: 2,
+      freeTripsLimit: 10,
+      statusLabel: 'Free Tier (2 of 10 trips used)',
+      syncedAt: new Date().toISOString(),
+    });
+    this.entitlements.set(driver2Id, {
+      tier: 'pro',
+      freeTripsUsed: 0,
+      freeTripsLimit: 10,
+      statusLabel: 'Fleet Pro Active',
+      syncedAt: new Date().toISOString(),
+    });
+    this.entitlements.set(adminId, {
+      tier: 'pro',
+      freeTripsUsed: 0,
+      freeTripsLimit: 10,
+      statusLabel: 'Fleet Pro Organization',
+      syncedAt: new Date().toISOString(),
+    });
+
+    const now = Date.now();
+    const trip1: Trip = {
+      id: 'TRP-901',
+      clientUuid: 'seed-trip-901',
+      driverId,
+      driverName: 'Alex Mercer',
+      vehicle: 'TRK-402',
+      startTime: new Date(now - 3 * 3600_000).toISOString(),
+      endTime: new Date(now - 2 * 3600_000).toISOString(),
+      durationMinutes: 62,
+      lifecycleState: 'completed',
+      safetyState: 'normal',
+      safetyScore: 94,
+      mileage: 48.4,
+      alertCount: 1,
+      criticalAlerts: 0,
+      syncStatus: 'synced',
+    };
+    const trip2: Trip = {
+      id: 'TRP-902',
+      clientUuid: 'seed-trip-902',
+      driverId: driver2Id,
+      driverName: 'Maya Lin',
+      vehicle: 'VAN-118',
+      startTime: new Date(now - 42 * 60_000).toISOString(),
+      durationMinutes: 42,
+      lifecycleState: 'active',
+      safetyState: 'warning',
+      safetyScore: 68,
+      mileage: 26.1,
+      alertCount: 2,
+      criticalAlerts: 1,
+      syncStatus: 'synced',
+    };
+    this.trips.set(trip1.id, trip1);
+    this.trips.set(trip2.id, trip2);
+
+    const alert1: SafetyAlert = {
+      id: 'ALT-501',
+      clientUuid: 'seed-alt-501',
+      tripId: trip1.id,
+      driverId,
+      driverName: 'Alex Mercer',
+      vehicle: 'TRK-402',
+      timestamp: new Date(now - 140 * 60_000).toISOString(),
+      category: 'distraction',
+      title: 'Off-Road Gaze Detected',
+      description: 'Head turned away from the road for 1.1s.',
+      severity: 'medium',
+      confidence: 0.94,
+      driverAcknowledgedAt: new Date(now - 138 * 60_000).toISOString(),
+      adminTriageStatus: 'cleared',
+      triageNote: 'Verified brief mirror check.',
+      syncStatus: 'synced',
+      metadata: { yaw: 24.5, pitch: -4.2, elapsedMs: 1100 },
+    };
+    const alert2: SafetyAlert = {
+      id: 'ALT-502',
+      clientUuid: 'seed-alt-502',
+      tripId: trip2.id,
+      driverId: driver2Id,
+      driverName: 'Maya Lin',
+      vehicle: 'VAN-118',
+      timestamp: new Date(now - 8 * 60_000).toISOString(),
+      category: 'drowsiness',
+      title: 'Microsleep Warning',
+      description: 'Eyes closed continuously for 1.9 seconds.',
+      severity: 'critical',
+      confidence: 0.97,
+      adminTriageStatus: 'pending',
+      syncStatus: 'synced',
+      metadata: { ear: 0.13, elapsedMs: 1900 },
+    };
+    this.alerts.set(alert1.id, alert1);
+    this.alerts.set(alert2.id, alert2);
+  }
+
+  private stripPassword(acc: StoredAccount): Account {
+    const { password: _p, ...rest } = acc;
+    return { ...rest };
+  }
+
+  private issueTokens(account: StoredAccount, deviceId: string): AuthResponsePayload {
+    const accessToken = `acc_${account.id}_${this.nextId('TOK')}`;
+    const refreshToken = `ref_${account.id}_${this.nextId('RTK')}`;
+    this.tokens.set(accessToken, { accountId: account.id, kind: 'access', deviceId });
+    this.tokens.set(refreshToken, { accountId: account.id, kind: 'refresh', deviceId });
+    return {
+      accessToken,
+      refreshToken,
+      account: this.stripPassword(account),
+    };
+  }
+
+  private requireAccount(accessToken: string, requiredRole?: AccountRole): StoredAccount {
+    const entry = this.tokens.get(accessToken);
+    if (!entry || entry.kind !== 'access') {
+      throw new TransportHttpError(401, 'Invalid or expired access token.');
+    }
+    const acc = this.accounts.get(entry.accountId);
+    if (!acc || !acc.isActive) {
+      throw new TransportHttpError(401, 'Account unavailable or deactivated.');
+    }
+    if (requiredRole && acc.role !== requiredRole) {
+      throw new TransportHttpError(403, `Requires ${requiredRole} permissions.`);
+    }
+    return acc;
+  }
+
+  /** Helper for automated tests to simulate access token expiration. */
+  public expireAccessToken(accessToken: string): void {
+    this.tokens.delete(accessToken);
+  }
+
+  /** Helper for automated tests to set a driver's plan entitlement. */
+  public setEntitlement(accountId: string, entitlement: PlanEntitlement): void {
+    this.entitlements.set(accountId, entitlement);
+  }
+
+  async loginWithPassword(email: string, password: string, deviceId: string): Promise<AuthResponsePayload> {
+    const norm = email.trim().toLowerCase();
+    const match = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === norm);
+    if (!match || match.password !== password) {
+      throw new TransportHttpError(401, 'Invalid email or password.');
+    }
+    if (!match.isActive) {
+      throw new TransportHttpError(403, 'Account is currently suspended.');
+    }
+    // Multi-device safe: preserves existing refresh tokens on other devices
+    return this.issueTokens(match, deviceId);
+  }
+
+  async loginWithOAuth(
+    provider: 'google' | 'apple',
+    idToken: string,
+    deviceId: string,
+    profileHint?: { email?: string; name?: string },
+  ): Promise<AuthResponsePayload> {
+    if (!idToken) throw new TransportHttpError(400, 'Missing OAuth token.');
+    const email = (profileHint?.email ?? `${provider}.user@driveguard.ai`).trim().toLowerCase();
+    let acc = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === email);
+    if (!acc) {
+      const id = this.nextId('USR');
+      acc = {
+        id,
+        name: profileHint?.name?.trim() || 'New Driver',
+        email,
+        password: `oauth-${provider}-${id}`,
+        role: 'driver',
+        isActive: true,
+        memberSince: 'December 2026',
+      };
+      this.accounts.set(id, acc);
+      this.entitlements.set(id, {
+        tier: 'free',
+        freeTripsUsed: 0,
+        freeTripsLimit: 10,
+        statusLabel: 'Free Tier (0 of 10 trips used)',
+        syncedAt: new Date().toISOString(),
+      });
+    }
+    return this.issueTokens(acc, deviceId);
+  }
+
+  async registerDriver(input: {
+    name: string;
+    email: string;
+    password: string;
+    vehicleId?: string;
+    deviceId: string;
+  }): Promise<AuthResponsePayload> {
+    const norm = input.email.trim().toLowerCase();
+    const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
+    if (exists) {
+      throw new TransportHttpError(409, 'An account with that email already exists.');
+    }
+    if (input.password.length < 8) {
+      throw new TransportHttpError(422, 'Password must be at least 8 characters.');
+    }
+    const id = this.nextId('USR');
+    const created: StoredAccount = {
+      id,
+      name: input.name.trim(),
+      email: norm,
+      password: input.password,
+      role: 'driver',
+      vehicleId: input.vehicleId?.trim() || undefined,
+      isActive: true,
+      memberSince: 'December 2026',
+    };
+    this.accounts.set(id, created);
+    this.entitlements.set(id, {
+      tier: 'free',
+      freeTripsUsed: 0,
+      freeTripsLimit: 10,
+      statusLabel: 'Free Tier (0 of 10 trips used)',
+      syncedAt: new Date().toISOString(),
+    });
+    return this.issueTokens(created, input.deviceId);
+  }
+
+  async refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload> {
+    this.refreshCallCount += 1;
+    const entry = this.tokens.get(refreshToken);
+    if (!entry || entry.kind !== 'refresh') {
+      throw new TransportHttpError(401, 'Refresh token is invalid or revoked.');
+    }
+    const acc = this.accounts.get(entry.accountId);
+    if (!acc || !acc.isActive) {
+      throw new TransportHttpError(401, 'Account unavailable.');
+    }
+    // Rotate refresh token for this device only
+    this.tokens.delete(refreshToken);
+    return this.issueTokens(acc, deviceId || entry.deviceId);
+  }
+
+  async logoutSession(refreshToken: string, accessToken: string): Promise<void> {
+    this.tokens.delete(refreshToken);
+    this.tokens.delete(accessToken);
+  }
+
+  async getMe(accessToken: string): Promise<Account> {
+    return this.stripPassword(this.requireAccount(accessToken));
+  }
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    const norm = email.trim().toLowerCase();
+    this.resetCodes.set(norm, '482910');
+    return { message: 'If an account matches that email, a 6-digit reset code has been sent.' };
+  }
+
+  async completePasswordReset(email: string, code: string, newPassword: string): Promise<void> {
+    const norm = email.trim().toLowerCase();
+    if (!code || code.trim().length < 4) {
+      throw new TransportHttpError(400, 'Invalid verification code.');
+    }
+    if (newPassword.length < 8) {
+      throw new TransportHttpError(422, 'Password must be at least 8 characters.');
+    }
+    const match = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === norm);
+    if (match) {
+      match.password = newPassword;
+    }
+    this.resetCodes.delete(norm);
+  }
+
+  async changePassword(accessToken: string, currentPassword: string, newPassword: string): Promise<void> {
+    const acc = this.requireAccount(accessToken);
+    if (acc.password !== currentPassword) {
+      throw new TransportHttpError(400, 'Current password does not match.');
+    }
+    if (newPassword.length < 8) {
+      throw new TransportHttpError(422, 'New password must be at least 8 characters.');
+    }
+    acc.password = newPassword;
+  }
+
+  async recordConsent(accessToken: string, consent: ConsentRecord): Promise<void> {
+    const acc = this.requireAccount(accessToken);
+    const list = this.consents.get(acc.id) ?? [];
+    list.push(consent);
+    this.consents.set(acc.id, list);
+  }
+
+  async deleteAccount(accessToken: string, passwordOrToken?: string): Promise<void> {
+    const acc = this.requireAccount(accessToken);
+    if (!acc.password.startsWith('oauth-') && passwordOrToken !== undefined && acc.password !== passwordOrToken) {
+      throw new TransportHttpError(403, 'Password confirmation failed.');
+    }
+    this.accounts.delete(acc.id);
+    this.entitlements.delete(acc.id);
+    this.preferences.delete(acc.id);
+    this.consents.delete(acc.id);
+    for (const [tok, info] of this.tokens.entries()) {
+      if (info.accountId === acc.id) this.tokens.delete(tok);
+    }
+    for (const [id, trip] of this.trips.entries()) {
+      if (trip.driverId === acc.id) this.trips.delete(id);
+    }
+    for (const [id, alert] of this.alerts.entries()) {
+      if (alert.driverId === acc.id) this.alerts.delete(id);
+    }
+  }
+
+  async getPlanEntitlement(accessToken: string): Promise<PlanEntitlement> {
+    const acc = this.requireAccount(accessToken);
+    return (
+      this.entitlements.get(acc.id) ?? {
+        tier: 'free',
+        freeTripsUsed: 0,
+        freeTripsLimit: 10,
+        statusLabel: 'Free Tier (0 of 10 trips used)',
+        syncedAt: new Date().toISOString(),
+      }
+    );
+  }
+
+  async getFleetPolicyBounds(accessToken: string): Promise<FleetPolicyBounds> {
+    this.requireAccount(accessToken);
+    return { ...this.policyBounds };
+  }
+
+  async getDriverPreferences(accessToken: string): Promise<DriverPreferences> {
+    const acc = this.requireAccount(accessToken);
+    return this.preferences.get(acc.id) ?? { ...DEFAULT_DRIVER_PREFERENCES };
+  }
+
+  async saveDriverPreferences(accessToken: string, prefs: DriverPreferences): Promise<DriverPreferences> {
+    const acc = this.requireAccount(accessToken);
+    const copy: DriverPreferences = { ...prefs, thresholds: { ...prefs.thresholds } };
+    this.preferences.set(acc.id, copy);
+    return copy;
+  }
+
+  async updateDriverProfile(
+    accessToken: string,
+    patch: { name?: string; vehicleId?: string; phone?: string },
+  ): Promise<Account> {
+    const acc = this.requireAccount(accessToken);
+    if (patch.name?.trim()) acc.name = patch.name.trim();
+    if (patch.vehicleId !== undefined) acc.vehicleId = patch.vehicleId.trim() || undefined;
+    if (patch.phone !== undefined) acc.phone = patch.phone.trim() || undefined;
+    return this.stripPassword(acc);
+  }
+
+  async getDriverDashboard(accessToken: string): Promise<DriverDashboardData> {
+    const acc = this.requireAccount(accessToken, 'driver');
+    const driverTrips = Array.from(this.trips.values())
+      .filter((t) => t.driverId === acc.id)
+      .sort((a, b) => b.startTime.localeCompare(a.startTime));
+    const driverAlerts = Array.from(this.alerts.values())
+      .filter((a) => a.driverId === acc.id)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+    const avgScore =
+      driverTrips.length > 0
+        ? Math.round(driverTrips.reduce((s, t) => s + t.safetyScore, 0) / driverTrips.length)
+        : 100;
+
+    return {
+      safetyScore: avgScore,
+      hasTrips: driverTrips.length > 0,
+      totalTripsToday: driverTrips.length,
+      driveMinutesToday: driverTrips.reduce((s, t) => s + t.durationMinutes, 0),
+      milesToday: Number(driverTrips.reduce((s, t) => s + t.mileage, 0).toFixed(1)),
+      alertsToday: driverAlerts.length,
+      lastTrip: driverTrips[0] ?? null,
+      recentAlerts: driverAlerts.slice(0, 3),
+      weeklyScoreTrend: this.buildTrendPoints(avgScore, driverTrips.length, driverAlerts.length),
+    };
+  }
+
+  private buildTrendPoints(baseScore: number, tripsCount: number, alertsCount: number): DailyScorePoint[] {
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return days.map((label, i) => ({
+      label,
+      date: `2026-11-${String(29 - (6 - i)).padStart(2, '0')}`,
+      score: Math.max(60, Math.min(100, baseScore - (i % 3 === 0 ? 3 : 0) + (i === 6 ? 2 : 0))),
+      trips: i === 6 ? tripsCount : (i % 2) + 1,
+      alerts: i === 6 ? alertsCount : i % 2,
+    }));
+  }
+
+  async getDriverTrips(accessToken: string, page: number, limit: number): Promise<PaginatedResult<Trip>> {
+    const acc = this.requireAccount(accessToken, 'driver');
+    const all = Array.from(this.trips.values())
+      .filter((t) => t.driverId === acc.id)
+      .sort((a, b) => b.startTime.localeCompare(a.startTime));
+    return this.paginate(all, page, limit);
+  }
+
+  async getDriverAlerts(
+    accessToken: string,
+    params: { page: number; limit: number; category?: string; severity?: string },
+  ): Promise<PaginatedResult<SafetyAlert>> {
+    const acc = this.requireAccount(accessToken, 'driver');
+    const all = Array.from(this.alerts.values())
+      .filter((a) => a.driverId === acc.id)
+      .filter((a) => !params.category || params.category === 'all' || a.category === params.category)
+      .filter((a) => !params.severity || params.severity === 'all' || a.severity === params.severity)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    return this.paginate(all, params.page, params.limit);
+  }
+
+  async getDriverWeeklyReport(accessToken: string): Promise<DriverWeeklyReport> {
+    const acc = this.requireAccount(accessToken, 'driver');
+    const trips = Array.from(this.trips.values()).filter((t) => t.driverId === acc.id);
+    const alerts = Array.from(this.alerts.values()).filter((a) => a.driverId === acc.id);
+    const totalHours = Number((trips.reduce((s, t) => s + t.durationMinutes, 0) / 60).toFixed(1));
+    const totalMiles = Number(trips.reduce((s, t) => s + t.mileage, 0).toFixed(1));
+    const avg =
+      trips.length > 0 ? Math.round(trips.reduce((s, t) => s + t.safetyScore, 0) / trips.length) : 0;
+
+    return {
+      hasData: trips.length > 0,
+      totalTrips: trips.length,
+      totalHoursMonitored: totalHours,
+      totalMiles,
+      weeklySafetyAverage: avg,
+      fatigueIncidentRatio: totalMiles > 0 ? Number((alerts.length / (totalMiles / 100)).toFixed(2)) : 0,
+      avgEar: 0.278,
+      forwardFocusPct: alerts.length === 0 ? 100 : Math.max(72, 98 - alerts.length * 4),
+      drowsinessCount: alerts.filter((a) => a.category === 'drowsiness').length,
+      distractionCount: alerts.filter((a) => a.category === 'distraction').length,
+      faceAbsentCount: alerts.filter((a) => a.category === 'face_absent').length,
+      dailyScores: this.buildTrendPoints(avg || 92, trips.length, alerts.length),
+      hourlyAlerts: [
+        { label: '08h', count: 0 },
+        { label: '10h', count: 1 },
+        { label: '12h', count: 0 },
+        { label: '14h', count: alerts.length },
+        { label: '16h', count: 1 },
+        { label: '18h', count: 0 },
+      ],
+    };
+  }
+
+  async acknowledgeAlert(accessToken: string, alertId: string): Promise<SafetyAlert> {
+    const acc = this.requireAccount(accessToken);
+    const alert = this.alerts.get(alertId);
+    if (!alert) throw new TransportHttpError(404, 'Alert not found.');
+    if (acc.role === 'driver' && alert.driverId !== acc.id) {
+      throw new TransportHttpError(403, 'Cannot acknowledge another driver alert.');
+    }
+    alert.driverAcknowledgedAt = new Date().toISOString();
+    return { ...alert };
+  }
+
+  async syncTripBatch(accessToken: string, payload: TripSyncBatchPayload): Promise<Trip> {
+    const acc = this.requireAccount(accessToken);
+    const existing = Array.from(this.trips.values()).find(
+      (t) => t.clientUuid === payload.trip.clientUuid || t.id === payload.trip.id,
+    );
+    const canonicalTrip: Trip = {
+      ...payload.trip,
+      id: existing?.id ?? (payload.trip.id.startsWith('LOCAL-') ? this.nextId('TRP') : payload.trip.id),
+      driverId: payload.trip.driverId || acc.id,
+      driverName: payload.trip.driverName || acc.name,
+      syncStatus: 'synced',
+    };
+    const isNewTrip = !existing;
+    this.trips.set(canonicalTrip.id, canonicalTrip);
+
+    if (isNewTrip) {
+      const ent = this.entitlements.get(acc.id);
+      if (ent && ent.tier === 'free') {
+        ent.freeTripsUsed += 1;
+        ent.statusLabel = `Free Tier (${ent.freeTripsUsed} of ${ent.freeTripsLimit} trips used)`;
+        ent.syncedAt = new Date().toISOString();
+      }
+    }
+
+    for (const incomingAlert of payload.alerts) {
+      const dup = Array.from(this.alerts.values()).find(
+        (a) => a.clientUuid === incomingAlert.clientUuid || a.id === incomingAlert.id,
+      );
+      const saved: SafetyAlert = {
+        ...incomingAlert,
+        id: dup?.id ?? (incomingAlert.id.startsWith('LOCAL-') ? this.nextId('ALT') : incomingAlert.id),
+        tripId: canonicalTrip.id,
+        syncStatus: 'synced',
+      };
+      this.alerts.set(saved.id, saved);
+      if (!dup) {
+        this.fleetListeners.forEach((fn) => fn({ type: 'alert_created', alert: saved }));
+      }
+    }
+
+    this.fleetListeners.forEach((fn) => fn({ type: 'trip_updated', trip: canonicalTrip }));
+    return { ...canonicalTrip };
+  }
+
+  async getAdminDashboard(accessToken: string): Promise<AdminDashboardData> {
+    this.requireAccount(accessToken, 'admin');
+    const drivers = Array.from(this.accounts.values()).filter((a) => a.role === 'driver');
+    const allTrips = Array.from(this.trips.values());
+    const activeTrips = allTrips.filter((t) => t.lifecycleState !== 'completed');
+    const allAlerts = Array.from(this.alerts.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    const priorityAlerts = allAlerts.filter((a) => a.adminTriageStatus === 'pending');
+
+    return {
+      enrolledDrivers: drivers.length,
+      activeTripsCount: activeTrips.length,
+      alertsToday: allAlerts.length,
+      resolvedAlertsToday: allAlerts.filter((a) => a.adminTriageStatus !== 'pending').length,
+      drowsinessEvents: allAlerts.filter((a) => a.category === 'drowsiness').length,
+      distractionEvents: allAlerts.filter((a) => a.category === 'distraction').length,
+      faceAbsentEvents: allAlerts.filter((a) => a.category === 'face_absent').length,
+      fleetSafetyScore:
+        allTrips.length > 0
+          ? Math.round(allTrips.reduce((s, t) => s + t.safetyScore, 0) / allTrips.length)
+          : 100,
+      activeTrips,
+      priorityAlerts,
+      fleetTrend: this.buildTrendPoints(88, allTrips.length, allAlerts.length),
+    };
+  }
+
+  async getAdminTrips(
+    accessToken: string,
+    params: { page: number; limit: number; lifecycleState?: string; search?: string },
+  ): Promise<PaginatedResult<Trip>> {
+    this.requireAccount(accessToken, 'admin');
+    const q = params.search?.trim().toLowerCase() ?? '';
+    const all = Array.from(this.trips.values())
+      .filter((t) => {
+        if (!params.lifecycleState || params.lifecycleState === 'all') return true;
+        if (params.lifecycleState === 'active') return t.lifecycleState !== 'completed';
+        return t.lifecycleState === params.lifecycleState;
+      })
+      .filter(
+        (t) =>
+          !q ||
+          t.driverName.toLowerCase().includes(q) ||
+          t.vehicle.toLowerCase().includes(q) ||
+          t.id.toLowerCase().includes(q),
+      )
+      .sort((a, b) => b.startTime.localeCompare(a.startTime));
+    return this.paginate(all, params.page, params.limit);
+  }
+
+  async stopTrip(accessToken: string, tripId: string): Promise<Trip> {
+    this.requireAccount(accessToken);
+    const trip = this.trips.get(tripId);
+    if (!trip) throw new TransportHttpError(404, 'Trip not found.');
+    if (trip.lifecycleState === 'completed') {
+      throw new TransportHttpError(400, 'Trip is already completed.');
+    }
+    // Intentionally allows stopping Trips even when safetyState is 'warning' or 'critical'
+    trip.lifecycleState = 'completed';
+    trip.endTime = new Date().toISOString();
+    this.fleetListeners.forEach((fn) => fn({ type: 'trip_updated', trip }));
+    return { ...trip };
+  }
+
+  async getAdminDrivers(
+    accessToken: string,
+    params: { page: number; limit: number; search?: string },
+  ): Promise<PaginatedResult<DriverSummary>> {
+    this.requireAccount(accessToken, 'admin');
+    const q = params.search?.trim().toLowerCase() ?? '';
+    const summaries = Array.from(this.accounts.values())
+      .filter((a) => a.role === 'driver')
+      .filter(
+        (a) =>
+          !q ||
+          a.name.toLowerCase().includes(q) ||
+          a.email.toLowerCase().includes(q) ||
+          (a.vehicleId ?? '').toLowerCase().includes(q),
+      )
+      .map((a) => this.toDriverSummary(a));
+    return this.paginate(summaries, params.page, params.limit);
+  }
+
+  private toDriverSummary(a: StoredAccount): DriverSummary {
+    const trips = Array.from(this.trips.values()).filter((t) => t.driverId === a.id);
+    const alerts = Array.from(this.alerts.values()).filter((al) => al.driverId === a.id);
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      phone: a.phone,
+      vehicle: a.vehicleId ?? 'Unassigned',
+      isActive: a.isActive,
+      safetyScore:
+        trips.length > 0 ? Math.round(trips.reduce((s, t) => s + t.safetyScore, 0) / trips.length) : 100,
+      totalTrips: trips.length,
+      totalHours: Number((trips.reduce((s, t) => s + t.durationMinutes, 0) / 60).toFixed(1)),
+      totalAlerts: alerts.length,
+      memberSince: a.memberSince ?? 'December 2026',
+    };
+  }
+
+  async getAdminDriverDetail(accessToken: string, driverId: string): Promise<DriverDetail> {
+    this.requireAccount(accessToken, 'admin');
+    const acc = this.accounts.get(driverId);
+    if (!acc || acc.role !== 'driver') {
+      throw new TransportHttpError(404, 'Driver not found.');
+    }
+    const recentTrips = Array.from(this.trips.values())
+      .filter((t) => t.driverId === driverId)
+      .sort((a, b) => b.startTime.localeCompare(a.startTime))
+      .slice(0, 5);
+    const recentAlerts = Array.from(this.alerts.values())
+      .filter((a) => a.driverId === driverId)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+      .slice(0, 10);
+    return {
+      ...this.toDriverSummary(acc),
+      recentTrips,
+      recentAlerts,
+    };
+  }
+
+  async enrollDriver(
+    accessToken: string,
+    input: { name: string; email: string; phone?: string; vehicle?: string },
+  ): Promise<DriverSummary> {
+    this.requireAccount(accessToken, 'admin');
+    const norm = input.email.trim().toLowerCase();
+    const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
+    if (exists) throw new TransportHttpError(409, 'Email is already enrolled.');
+    const id = this.nextId('USR');
+    const created: StoredAccount = {
+      id,
+      name: input.name.trim(),
+      email: norm,
+      password: 'TempPassword123!',
+      role: 'driver',
+      vehicleId: input.vehicle?.trim() || undefined,
+      phone: input.phone?.trim() || undefined,
+      isActive: true,
+      memberSince: 'December 2026',
+    };
+    this.accounts.set(id, created);
+    return this.toDriverSummary(created);
+  }
+
+  async toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }> {
+    this.requireAccount(accessToken, 'admin');
+    const acc = this.accounts.get(driverId);
+    if (!acc || acc.role !== 'driver') {
+      throw new TransportHttpError(404, 'Driver not found.');
+    }
+    acc.isActive = !acc.isActive;
+    return { id: acc.id, isActive: acc.isActive };
+  }
+
+  async getAdminAlerts(
+    accessToken: string,
+    params: { page: number; limit: number; category?: string; severity?: string; triageStatus?: string },
+  ): Promise<PaginatedResult<SafetyAlert>> {
+    this.requireAccount(accessToken, 'admin');
+    const all = Array.from(this.alerts.values())
+      .filter((a) => !params.category || params.category === 'all' || a.category === params.category)
+      .filter((a) => !params.severity || params.severity === 'all' || a.severity === params.severity)
+      .filter((a) => !params.triageStatus || params.triageStatus === 'all' || a.adminTriageStatus === params.triageStatus)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    return this.paginate(all, params.page, params.limit);
+  }
+
+  async triageAlert(
+    accessToken: string,
+    alertId: string,
+    status: Exclude<AdminTriageStatus, 'pending'>,
+    note?: string,
+  ): Promise<SafetyAlert> {
+    this.requireAccount(accessToken, 'admin');
+    const alert = this.alerts.get(alertId);
+    if (!alert) throw new TransportHttpError(404, 'Alert not found.');
+    alert.adminTriageStatus = status;
+    if (note !== undefined) alert.triageNote = note;
+    return { ...alert };
+  }
+
+  async getAdminAnalytics(accessToken: string, range: AnalyticsRange): Promise<FleetAnalyticsData> {
+    this.requireAccount(accessToken, 'admin');
+    const allTrips = Array.from(this.trips.values());
+    const allAlerts = Array.from(this.alerts.values());
+    const criticalCount = allAlerts.filter((a) => a.severity === 'critical').length;
+    const avgScore =
+      allTrips.length > 0
+        ? Math.round(allTrips.reduce((s, t) => s + t.safetyScore, 0) / allTrips.length)
+        : 92;
+
+    const pointCount = range === '7d' ? 7 : range === '30d' ? 10 : 12;
+    const scoreTrend: DailyScorePoint[] = Array.from({ length: pointCount }, (_, i) => ({
+      label: range === '7d' ? `D${i + 1}` : `#${i + 1}`,
+      date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      score: Math.max(68, Math.min(100, avgScore - (i % 4) * 2 + 3)),
+      trips: allTrips.length,
+      alerts: allAlerts.length,
+    }));
+
+    return {
+      range,
+      fleetSafetyScore: avgScore,
+      totalHoursMonitored: Number((allTrips.reduce((s, t) => s + t.durationMinutes, 0) / 60).toFixed(1)),
+      criticalSeverityRatio: allAlerts.length > 0 ? Math.round((criticalCount / allAlerts.length) * 100) : 0,
+      totalAlerts: allAlerts.length,
+      totalTrips: allTrips.length,
+      scoreTrend,
+      categoryBreakdown: [
+        { label: 'Drowsiness', count: allAlerts.filter((a) => a.category === 'drowsiness').length },
+        { label: 'Distraction', count: allAlerts.filter((a) => a.category === 'distraction').length },
+        { label: 'Face Absent', count: allAlerts.filter((a) => a.category === 'face_absent').length },
+      ],
+      hourlyCurve: [
+        { label: '06h', count: 0 },
+        { label: '10h', count: 1 },
+        { label: '14h', count: allAlerts.length },
+        { label: '18h', count: 1 },
+        { label: '22h', count: 0 },
+      ],
+    };
+  }
+
+  async registerPushToken(accessToken: string, token: string, platform: string): Promise<void> {
+    const acc = this.requireAccount(accessToken);
+    this.pushTokens.push({ accountId: acc.id, token, platform });
+  }
+
+  subscribeAdminFleet(
+    accessToken: string,
+    onEvent: (event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void,
+  ): () => void {
+    this.requireAccount(accessToken, 'admin');
+    this.fleetListeners.add(onEvent);
+    return () => this.fleetListeners.delete(onEvent);
+  }
+
+  private paginate<T>(items: T[], page: number, limit: number): PaginatedResult<T> {
+    const safeLimit = Math.max(1, limit);
+    const total = items.length;
+    const pages = Math.max(1, Math.ceil(total / safeLimit));
+    const safePage = Math.max(1, Math.min(page, pages));
+    const start = (safePage - 1) * safeLimit;
+    return {
+      items: items.slice(start, start + safeLimit),
+      total,
+      page: safePage,
+      pages,
+    };
+  }
+}

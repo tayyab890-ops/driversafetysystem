@@ -1,0 +1,163 @@
+import type {
+  AdminDashboardData,
+  AdminTriageStatus,
+  AnalyticsRange,
+  DriverDetail,
+  DriverSummary,
+  FleetAnalyticsData,
+  PaginatedResult,
+  SafetyAlert,
+  Trip,
+} from '../domain/types';
+import type { BackendTransport } from '../seams/backendTransport';
+import type { DevicePlatform } from '../seams/devicePlatform';
+import type { AuthSession } from './authSession';
+
+export class FleetOperations {
+  private readonly transport: BackendTransport;
+  private readonly auth: AuthSession;
+  private readonly platform: DevicePlatform;
+
+  constructor(
+    transport: BackendTransport,
+    auth: AuthSession,
+    platform: DevicePlatform,
+  ) {
+    this.transport = transport;
+    this.auth = auth;
+    this.platform = platform;
+  }
+
+  async getDashboard(): Promise<AdminDashboardData> {
+    return this.auth.authenticatedCall((token) => this.transport.getAdminDashboard(token));
+  }
+
+  async listTrips(params: {
+    page?: number;
+    limit?: number;
+    lifecycleState?: 'all' | 'active' | 'completed';
+    search?: string;
+  } = {}): Promise<PaginatedResult<Trip>> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.getAdminTrips(token, {
+        page: params.page ?? 1,
+        limit: params.limit ?? 20,
+        lifecycleState: params.lifecycleState,
+        search: params.search,
+      }),
+    );
+  }
+
+  async stopTrip(tripId: string): Promise<Trip> {
+    return this.auth.authenticatedCall((token) => this.transport.stopTrip(token, tripId));
+  }
+
+  async listDrivers(params: {
+    page?: number;
+    limit?: number;
+    search?: string;
+  } = {}): Promise<PaginatedResult<DriverSummary>> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.getAdminDrivers(token, {
+        page: params.page ?? 1,
+        limit: params.limit ?? 20,
+        search: params.search,
+      }),
+    );
+  }
+
+  async getDriverDetail(driverId: string): Promise<DriverDetail> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.getAdminDriverDetail(token, driverId),
+    );
+  }
+
+  async enrollDriver(input: {
+    name: string;
+    email: string;
+    phone?: string;
+    vehicle?: string;
+  }): Promise<DriverSummary> {
+    return this.auth.authenticatedCall((token) => this.transport.enrollDriver(token, input));
+  }
+
+  async toggleDriverStatus(driverId: string): Promise<{ id: string; isActive: boolean }> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.toggleDriverStatus(token, driverId),
+    );
+  }
+
+  async listAlerts(params: {
+    page?: number;
+    limit?: number;
+    category?: string;
+    severity?: string;
+    triageStatus?: string;
+  } = {}): Promise<PaginatedResult<SafetyAlert>> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.getAdminAlerts(token, {
+        page: params.page ?? 1,
+        limit: params.limit ?? 20,
+        category: params.category,
+        severity: params.severity,
+        triageStatus: params.triageStatus,
+      }),
+    );
+  }
+
+  async triageAlert(
+    alertId: string,
+    status: Exclude<AdminTriageStatus, 'pending'>,
+    note?: string,
+  ): Promise<SafetyAlert> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.triageAlert(token, alertId, status, note),
+    );
+  }
+
+  async getAnalytics(range: AnalyticsRange): Promise<FleetAnalyticsData> {
+    return this.auth.authenticatedCall((token) => this.transport.getAdminAnalytics(token, range));
+  }
+
+  async registerPushNotifications(platformLabel: string): Promise<string | null> {
+    const pushToken = await this.platform.registerForPushToken();
+    if (!pushToken) return null;
+    await this.auth.authenticatedCall((token) =>
+      this.transport.registerPushToken(token, pushToken, platformLabel),
+    );
+    return pushToken;
+  }
+
+  async callDriver(phoneNumber: string): Promise<void> {
+    await this.platform.openDialer(phoneNumber);
+  }
+
+  async shareAlertsCsv(alerts: SafetyAlert[]): Promise<void> {
+    const sanitize = (v: string | number | undefined): string => {
+      const s = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const header = ['ID', 'Driver', 'Vehicle', 'Category', 'Severity', 'Triage Status', 'Timestamp', 'Note']
+      .map(sanitize)
+      .join(',');
+    const rows = alerts.map((a) =>
+      [a.id, a.driverName, a.vehicle, a.category, a.severity, a.adminTriageStatus, a.timestamp, a.triageNote]
+        .map(sanitize)
+        .join(','),
+    );
+    await this.platform.shareTextFile(
+      'driveguard-fleet-alerts.csv',
+      [header, ...rows].join('\n'),
+      'text/csv',
+    );
+  }
+
+  subscribeLiveFleet(
+    onEvent: (event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void,
+  ): () => void {
+    const session = this.auth.getSession();
+    if (!session) return () => {};
+    return this.transport.subscribeAdminFleet(session.accessToken, onEvent);
+  }
+}

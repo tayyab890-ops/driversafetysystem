@@ -1,0 +1,290 @@
+export type AccountRole = 'driver' | 'admin';
+
+export interface Account {
+  id: string;
+  name: string;
+  email: string;
+  role: AccountRole;
+  vehicleId?: string;
+  phone?: string;
+  avatar?: string;
+  isActive: boolean;
+  memberSince?: string;
+}
+
+export interface DeviceSession {
+  accessToken: string;
+  refreshToken: string;
+  deviceId: string;
+  account: Account;
+}
+
+export interface ConsentRecord {
+  policyVersion: string;
+  consentType: 'biometric_camera' | 'terms_privacy' | 'gps_mileage';
+  acceptedAt: string;
+  accepted: boolean;
+}
+
+export type TripLifecycleState = 'active' | 'paused' | 'completed';
+
+export type SafetyState = 'normal' | 'caution' | 'warning' | 'critical';
+
+export type SyncStatus = 'synced' | 'pending';
+
+export interface Trip {
+  id: string;
+  clientUuid: string;
+  driverId: string;
+  driverName: string;
+  vehicle: string;
+  startTime: string;
+  endTime?: string;
+  durationMinutes: number;
+  lifecycleState: TripLifecycleState;
+  safetyState: SafetyState;
+  safetyScore: number;
+  mileage: number;
+  alertCount: number;
+  criticalAlerts: number;
+  syncStatus: SyncStatus;
+}
+
+export type AlertCategory = 'drowsiness' | 'distraction' | 'face_absent';
+
+export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export type AdminTriageStatus = 'pending' | 'cleared' | 'escalated';
+
+export interface SafetyAlertMetadata {
+  ear?: number;
+  yaw?: number;
+  pitch?: number;
+  elapsedMs?: number;
+}
+
+export interface SafetyAlert {
+  id: string;
+  clientUuid: string;
+  tripId: string;
+  driverId: string;
+  driverName: string;
+  vehicle: string;
+  timestamp: string;
+  category: AlertCategory;
+  title: string;
+  description: string;
+  severity: AlertSeverity;
+  confidence: number;
+  driverAcknowledgedAt?: string;
+  adminTriageStatus: AdminTriageStatus;
+  triageNote?: string;
+  syncStatus: SyncStatus;
+  metadata?: SafetyAlertMetadata;
+}
+
+export type SensitivityPreset = 'strict' | 'balanced' | 'relaxed' | 'custom';
+
+export interface DetectionThresholds {
+  drowsyMs: number;
+  microsleepMs: number;
+  distractionMs: number;
+  faceAbsentMs: number;
+  earThreshold: number;
+  yawDegrees: number;
+  pitchDownDegrees: number;
+}
+
+export interface FleetPolicyBounds {
+  minDrowsyMs: number;
+  maxDrowsyMs: number;
+  minMicrosleepMs: number;
+  maxMicrosleepMs: number;
+  minDistractionMs: number;
+  maxDistractionMs: number;
+  minFaceAbsentMs: number;
+  maxFaceAbsentMs: number;
+  minEarThreshold: number;
+  maxEarThreshold: number;
+  minYawDegrees: number;
+  maxYawDegrees: number;
+  minPitchDownDegrees: number;
+  maxPitchDownDegrees: number;
+}
+
+export interface DriverPreferences {
+  preset: SensitivityPreset;
+  thresholds: DetectionThresholds;
+  voicePromptsEnabled: boolean;
+  chimeVolume: number; // 0.0 to 1.0
+  hapticsEnabled: boolean;
+  autoNightMode: boolean;
+  optInMileage: boolean;
+}
+
+export type PlanTier = 'free' | 'pro';
+
+export interface PlanEntitlement {
+  tier: PlanTier;
+  freeTripsUsed: number;
+  freeTripsLimit: number;
+  statusLabel: string;
+  syncedAt: string;
+}
+
+export type InferenceMode = 'on_device' | 'server' | 'auto';
+
+export interface CalibrationBaseline {
+  neutralEar: number;
+  neutralYaw: number;
+  neutralPitch: number;
+  calibratedAt: string;
+  sampleCount: number;
+}
+
+export interface FrameObservation {
+  timestampMs: number;
+  faceDetected: boolean;
+  faceConfidence: number;
+  ear: number;
+  mar: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  isCorrupt?: boolean;
+  errorReason?: string;
+}
+
+export type EyeStatus = 'open' | 'sluggish' | 'closed';
+export type HeadPoseLabel = 'forward' | 'left' | 'right' | 'up' | 'down';
+
+export interface InferenceSnapshot {
+  isRunning: boolean;
+  isPaused: boolean;
+  isCalibrating: boolean;
+  calibrationProgress: number; // 0..1
+  baseline: CalibrationBaseline | null;
+  mode: InferenceMode;
+  targetFps: number;
+  thermalThrottled: boolean;
+  sensorStatus: 'ready' | 'calibrating' | 'active' | 'paused' | 'error';
+  sensorError?: string;
+  safetyScore: number;
+  safetyState: SafetyState;
+  statusHeadline: string;
+  statusDetail: string;
+  eyeStatus: EyeStatus;
+  headPose: HeadPoseLabel;
+  ear: number;
+  yaw: number;
+  pitch: number;
+  faceDetected: boolean;
+  faceConfidence: number;
+  yawnDetected: boolean;
+}
+
+export interface TelemetryPoint {
+  tripClientUuid: string;
+  timestamp: string;
+  safetyScore: number;
+  ear: number;
+  yaw: number;
+  pitch: number;
+  faceDetected: boolean;
+  mileageDelta: number;
+}
+
+export interface DriverSummary {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  vehicle: string;
+  isActive: boolean;
+  safetyScore: number;
+  totalTrips: number;
+  totalHours: number;
+  totalAlerts: number;
+  memberSince: string;
+}
+
+export interface DriverDetail extends DriverSummary {
+  recentTrips: Trip[];
+  recentAlerts: SafetyAlert[];
+}
+
+export interface DailyScorePoint {
+  label: string;
+  date: string;
+  score: number;
+  trips: number;
+  alerts: number;
+}
+
+export interface HourlyBucketPoint {
+  label: string;
+  count: number;
+}
+
+export interface DriverDashboardData {
+  safetyScore: number;
+  hasTrips: boolean;
+  totalTripsToday: number;
+  driveMinutesToday: number;
+  milesToday: number;
+  alertsToday: number;
+  lastTrip: Trip | null;
+  recentAlerts: SafetyAlert[];
+  weeklyScoreTrend: DailyScorePoint[];
+}
+
+export interface DriverWeeklyReport {
+  hasData: boolean;
+  totalTrips: number;
+  totalHoursMonitored: number;
+  totalMiles: number;
+  weeklySafetyAverage: number;
+  fatigueIncidentRatio: number;
+  avgEar: number;
+  forwardFocusPct: number;
+  drowsinessCount: number;
+  distractionCount: number;
+  faceAbsentCount: number;
+  dailyScores: DailyScorePoint[];
+  hourlyAlerts: HourlyBucketPoint[];
+}
+
+export interface AdminDashboardData {
+  enrolledDrivers: number;
+  activeTripsCount: number;
+  alertsToday: number;
+  resolvedAlertsToday: number;
+  drowsinessEvents: number;
+  distractionEvents: number;
+  faceAbsentEvents: number;
+  fleetSafetyScore: number;
+  activeTrips: Trip[];
+  priorityAlerts: SafetyAlert[];
+  fleetTrend: DailyScorePoint[];
+}
+
+export type AnalyticsRange = '7d' | '30d' | '90d';
+
+export interface FleetAnalyticsData {
+  range: AnalyticsRange;
+  fleetSafetyScore: number;
+  totalHoursMonitored: number;
+  criticalSeverityRatio: number;
+  totalAlerts: number;
+  totalTrips: number;
+  scoreTrend: DailyScorePoint[];
+  categoryBreakdown: { label: string; count: number }[];
+  hourlyCurve: HourlyBucketPoint[];
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pages: number;
+}
