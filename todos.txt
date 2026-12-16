@@ -12,4 +12,5 @@ drive sccore always 100 whyy, even there was alerts and warning during whole dri
 credentials email while creating driver  
 while signup no email verification 
 have separate table for vehicle so admin can create driver and vehcle separately and assign any vhicle to driver accoridng to needs, 
+minimize the ui of app.
 
