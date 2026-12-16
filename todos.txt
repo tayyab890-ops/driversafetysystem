@@ -1,0 +1,15 @@
+superadmin tesing in web app
+mobile app testing
+phone ai model testing
+weapon and accident model implementation and testing 
+
+mobile app:
+in dive page vehicle number is editable, it shouldnot allow this 
+sound still speaks after even trip ended, 
+info sound is slow, 
+too much useless capture, it should have some grace period before generating alert
+drive sccore always 100 whyy, even there was alerts and warning during whole drive.
+credentials email while creating driver  
+while signup no email verification 
+have separate table for vehicle so admin can create driver and vehcle separately and assign any vhicle to driver accoridng to needs, 
+

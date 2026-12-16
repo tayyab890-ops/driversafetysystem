@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 
 import { DEFAULT_DRIVER_PREFERENCES, DEFAULT_FLEET_POLICY_BOUNDS } from '../src/domain/defaults';
 import type { FrameObservation } from '../src/domain/types';
-import { InferenceEngine, type EmittedSafetyEvent } from '../src/modules/inferenceEngine';
+import {
+  InferenceEngine,
+  resolveConfiguredInferenceMode,
+  type EmittedSafetyEvent,
+} from '../src/modules/inferenceEngine';
 import { FakePlatformAdapter } from '../src/seams/devicePlatform';
-import { SyntheticFrameAdapter } from '../src/seams/inferenceSource';
+import { OnDeviceMediaPipeAdapter, SyntheticFrameAdapter } from '../src/seams/inferenceSource';
 
 function obs(
   timestampMs: number,
@@ -41,6 +45,9 @@ test('InferenceEngine retains calibration across source reconnects and enforces 
   await engine.start(DEFAULT_FLEET_POLICY_BOUNDS, DEFAULT_DRIVER_PREFERENCES, {
     onAlert: (ev) => events.push(ev),
   });
+
+  // Before calibration finishes, safetyScore MUST be null (never fake green 100)
+  assert.equal(engine.getSnapshot().safetyScore, null);
 
   const t0 = calibrate(source, 1000);
   assert.equal(engine.getSnapshot().isCalibrating, false);
@@ -92,16 +99,38 @@ test('InferenceEngine clamps driver preferences inside FleetPolicyBounds and ste
   assert.ok(source.targetFpsHistory.includes(8));
 });
 
-test('InferenceEngine reports honest sensor error on corrupt frames instead of fabricating healthy telemetry', async () => {
-  const source = new SyntheticFrameAdapter('on_device', false);
+test('InferenceEngine reports honest sensor error with null safetyScore on corrupt frames, stale streams, and unbundled on_device mode', async () => {
+  const source = new SyntheticFrameAdapter('server', true);
   const platform = new FakePlatformAdapter();
   const engine = new InferenceEngine(source, platform);
 
   await engine.start();
-  source.pushFrame(obs(0, { isCorrupt: true, errorReason: 'Camera frame decode failed' }));
+  source.pushFrame(obs(1000, { isCorrupt: true, errorReason: 'Camera frame decode failed' }));
 
   const snap = engine.getSnapshot();
   assert.equal(snap.sensorStatus, 'error');
   assert.equal(snap.sensorError, 'Camera frame decode failed');
+  assert.equal(snap.safetyScore, null);
   assert.equal(snap.faceDetected, false);
+
+  // Stale-frame watchdog clears stale green scores after 6s silence
+  const t0 = calibrate(source, 5000);
+  source.pushFrame(obs(t0 + 100));
+  assert.equal(engine.getSnapshot().sensorStatus, 'active');
+  assert.equal(engine.checkStaleFrame(t0 + 2000, 6000), false);
+  assert.equal(engine.checkStaleFrame(t0 + 7500, 6000), true);
+  assert.equal(engine.getSnapshot().sensorStatus, 'error');
+  assert.equal(engine.getSnapshot().safetyScore, null);
+
+  // Unbundled on_device mode immediately reports honest error instead of green 100
+  const onDeviceEngine = new InferenceEngine(new OnDeviceMediaPipeAdapter(), platform);
+  await onDeviceEngine.start();
+  assert.equal(onDeviceEngine.getSnapshot().sensorStatus, 'error');
+  assert.equal(onDeviceEngine.getSnapshot().safetyScore, null);
+  assert.match(onDeviceEngine.getSnapshot().sensorError ?? '', /EXPO_PUBLIC_INFERENCE_MODE=server/);
+
+  // Env comment stripping
+  assert.equal(resolveConfiguredInferenceMode('server # on_device | server'), 'server');
+  assert.equal(resolveConfiguredInferenceMode('on_device # local'), 'on_device');
+  assert.equal(resolveConfiguredInferenceMode(undefined), 'server');
 });

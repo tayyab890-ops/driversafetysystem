@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -22,10 +23,14 @@ export default function DriverHomeScreen() {
   const [dashboard, setDashboard] = useState<DriverDashboardData | null>(null);
   const [plan, setPlan] = useState<PlanEntitlement | null>(null);
   const [syncState, setSyncState] = useState<SyncState | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [error, setError] = useState('');
 
   const loadData = useCallback(async () => {
     setRefreshing(true);
+    setError('');
     try {
       const [dash, ent, sync] = await Promise.all([
         syncQueue.getDashboardData(),
@@ -35,8 +40,11 @@ export default function DriverHomeScreen() {
       setDashboard(dash);
       setPlan(ent);
       setSyncState(sync);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load driver dashboard.');
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
   }, [syncQueue, entitlement]);
 
@@ -47,8 +55,16 @@ export default function DriverHomeScreen() {
   );
 
   const handleManualSync = async () => {
-    await syncQueue.flushNow().catch(() => {});
-    await loadData();
+    setSyncingNow(true);
+    setError('');
+    try {
+      await syncQueue.flushNow();
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync failed. Will retry when server is reachable.');
+    } finally {
+      setSyncingNow(false);
+    }
   };
 
   const pendingCount = (syncState?.pendingTrips ?? 0) + (syncState?.pendingOutboxOps ?? 0);
@@ -61,16 +77,38 @@ export default function DriverHomeScreen() {
             {session?.account.name ?? 'Driver'}
           </Text>
           <Text style={[styles.vehicleSub, { color: palette.textSecondary }]}>
+            {session?.account.organizationName ? `${session.account.organizationName} • ` : ''}
             {session?.account.vehicleId ? `Vehicle: ${session.account.vehicleId}` : 'No vehicle assigned'}
           </Text>
         </View>
         {plan ? (
           <StatusBadge
-            label={plan.tier === 'pro' ? 'Fleet Pro' : `Free ${plan.freeTripsUsed}/${plan.freeTripsLimit}`}
+            label={
+              plan.accountMode === 'personal' || plan.orgType === 'personal'
+                ? plan.tier === 'pro'
+                  ? 'Personal Pro'
+                  : `Trips ${plan.freeTripsUsed}/${plan.freeTripsLimit}`
+                : plan.tier === 'pro'
+                  ? 'Fleet Pro'
+                  : 'Fleet Free'
+            }
             tone={plan.tier === 'pro' ? 'safe' : 'accent'}
           />
         ) : null}
       </View>
+
+      {session?.account.mustChangePassword ? (
+        <ErrorBanner
+          message="Your Fleet Manager set a temporary password. Update it in Profile & Password for account security."
+          tone="warning"
+          onRetry={() => router.push('/(driver)/profile')}
+          retryLabel="Update"
+        />
+      ) : null}
+
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadData()} />
+      ) : null}
 
       {pendingCount > 0 ? (
         <SurfaceCard style={[styles.syncBanner, { borderColor: palette.statusCaution }]}>
@@ -83,49 +121,63 @@ export default function DriverHomeScreen() {
                 Will sync automatically when connected.
               </Text>
             </View>
-            <ActionButton label="Sync Now" variant="secondary" onPress={() => void handleManualSync()} />
+            <ActionButton
+              label="Sync Now"
+              variant="secondary"
+              loading={syncingNow}
+              onPress={() => void handleManualSync()}
+            />
           </View>
         </SurfaceCard>
       ) : null}
 
-      <SurfaceCard style={styles.scoreCard}>
-        <SafetyScoreRing score={dashboard?.safetyScore ?? 100} />
-        <Text style={[styles.scoreCaption, { color: palette.textSecondary }]}>
-          {dashboard?.hasTrips
-            ? 'Based on your recent monitored Trips.'
-            : 'Complete your first Trip to establish a personal Safety Score.'}
-        </Text>
-        <ActionButton
-          label="Start Drive"
-          largeDrive
-          onPress={() => router.push('/(driver)/(tabs)/drive')}
-          style={styles.startCta}
-        />
-      </SurfaceCard>
+      {initialLoading && !dashboard ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.scoreCaption, { color: palette.textSecondary }]}>
+            Loading safety telemetry...
+          </Text>
+        </SurfaceCard>
+      ) : (
+        <SurfaceCard style={styles.scoreCard}>
+          <SafetyScoreRing score={dashboard?.hasTrips ? dashboard.safetyScore : null} />
+          <Text style={[styles.scoreCaption, { color: palette.textSecondary }]}>
+            {dashboard?.hasTrips
+              ? 'Based on your recent monitored Trips.'
+              : 'Complete your first monitored Trip to establish a verified Safety Score.'}
+          </Text>
+          <ActionButton
+            label="Start Drive"
+            largeDrive
+            onPress={() => router.push('/(driver)/(tabs)/drive')}
+            style={styles.startCta}
+          />
+        </SurfaceCard>
+      )}
 
       <View style={styles.kpiGrid}>
         <SurfaceCard style={styles.kpiCell}>
           <Text style={[styles.kpiLabel, { color: palette.textSecondary }]}>Drive Time Today</Text>
           <Text style={[styles.kpiValue, { color: palette.textPrimary }]}>
-            {dashboard?.driveMinutesToday ?? 0} min
+            {dashboard ? `${dashboard.driveMinutesToday} min` : '—'}
           </Text>
         </SurfaceCard>
         <SurfaceCard style={styles.kpiCell}>
           <Text style={[styles.kpiLabel, { color: palette.textSecondary }]}>Trips Logged</Text>
           <Text style={[styles.kpiValue, { color: palette.textPrimary }]}>
-            {dashboard?.totalTripsToday ?? 0}
+            {dashboard ? dashboard.totalTripsToday : '—'}
           </Text>
         </SurfaceCard>
         <SurfaceCard style={styles.kpiCell}>
           <Text style={[styles.kpiLabel, { color: palette.textSecondary }]}>Mileage</Text>
           <Text style={[styles.kpiValue, { color: palette.textPrimary }]}>
-            {(dashboard?.milesToday ?? 0).toFixed(1)} mi
+            {dashboard ? `${dashboard.milesToday.toFixed(1)} mi` : '—'}
           </Text>
         </SurfaceCard>
         <SurfaceCard style={styles.kpiCell}>
           <Text style={[styles.kpiLabel, { color: palette.textSecondary }]}>Safety Alerts</Text>
           <Text style={[styles.kpiValue, { color: palette.textPrimary }]}>
-            {dashboard?.alertsToday ?? 0}
+            {dashboard ? dashboard.alertsToday : '—'}
           </Text>
         </SurfaceCard>
       </View>
@@ -211,8 +263,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.sm,
   },
   headerText: {
+    flex: 1,
     gap: 2,
   },
   greeting: {
@@ -221,6 +275,12 @@ const styles = StyleSheet.create({
   },
   vehicleSub: {
     fontSize: Typography.bodySm,
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   syncBanner: {
     padding: Spacing.md,

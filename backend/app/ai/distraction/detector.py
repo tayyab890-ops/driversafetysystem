@@ -121,7 +121,7 @@ class DistractionDetector:
 
             if elapsed_ms >= self.distraction_ms or self.consecutive_distracted_frames >= self.consec_threshold:
                 if is_looking_down:
-                    status = "PHONE / DOWNWARD GAZE"
+                    status = "LOOKING DOWN"
                     severity = "high"
                 else:
                     status = "HEAD TURNED / OFF-ROAD"

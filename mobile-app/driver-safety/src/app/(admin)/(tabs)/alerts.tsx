@@ -1,8 +1,9 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -22,10 +23,14 @@ export default function AdminAlertsScreen() {
   const [severityFilter, setSeverityFilter] = useState<'all' | 'critical' | 'high' | 'medium'>('all');
   const [search, setSearch] = useState('');
   const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
 
   const loadAlerts = useCallback(async () => {
     setRefreshing(true);
+    setError('');
     try {
       const res = await fleet.listAlerts({
         page: 1,
@@ -34,8 +39,11 @@ export default function AdminAlertsScreen() {
         severity: severityFilter,
       });
       setAlerts(res.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load fleet safety alerts.');
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
   }, [fleet, triageFilter, severityFilter]);
 
@@ -59,6 +67,18 @@ export default function AdminAlertsScreen() {
     );
   });
 
+  const handleExportCsv = async () => {
+    setError('');
+    setExporting(true);
+    try {
+      await fleet.shareAlertsCsv(visible);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export CSV.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadAlerts()}>
       <View style={styles.headerRow}>
@@ -66,9 +86,15 @@ export default function AdminAlertsScreen() {
         <ActionButton
           label="Export CSV"
           variant="secondary"
-          onPress={() => void fleet.shareAlertsCsv(visible)}
+          loading={exporting}
+          disabled={visible.length === 0}
+          onPress={() => void handleExportCsv()}
         />
       </View>
+
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadAlerts()} />
+      ) : null}
 
       <SurfaceCard style={styles.filterCard}>
         <TextField
@@ -99,7 +125,12 @@ export default function AdminAlertsScreen() {
         />
       </SurfaceCard>
 
-      {visible.length === 0 ? (
+      {initialLoading && alerts.length === 0 ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading alerts...</Text>
+        </SurfaceCard>
+      ) : visible.length === 0 ? (
         <SurfaceCard>
           <EmptyState
             icon="shield-checkmark-outline"
@@ -149,6 +180,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
     gap: Spacing.sm,
   },
   title: {

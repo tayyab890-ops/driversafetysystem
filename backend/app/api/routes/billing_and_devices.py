@@ -20,6 +20,12 @@ from backend.app.models.mobile_extensions import (
     DevicePushToken,
     PlanEntitlement,
 )
+from backend.app.models.organization import (
+    FLEET_FREE_MAX_DRIVERS,
+    FLEET_PRO_MAX_DRIVERS,
+    PERSONAL_FREE_TRIP_LIMIT,
+    Organization,
+)
 from backend.app.models.user import User
 
 router = APIRouter(tags=["Billing & Devices"])
@@ -55,16 +61,56 @@ class VerifyInvoiceRequest(BaseModel):
     rejection_reason: Optional[str] = None
 
 
+def _org_for_user(db: Session, user: User) -> Optional[Organization]:
+    if not user.organization_id:
+        return None
+    return db.query(Organization).filter(Organization.id == user.organization_id).first()
+
+
+def _drivers_used(db: Session, org_id: str) -> int:
+    return (
+        db.query(User)
+        .filter(
+            User.organization_id == org_id,
+            User.role == "driver",
+            User.is_active == True,  # noqa: E712
+        )
+        .count()
+    )
+
+
 def _get_or_create_entitlement(db: Session, user: User) -> PlanEntitlement:
     ent = db.query(PlanEntitlement).filter(PlanEntitlement.user_id == user.id).first()
     if not ent:
-        tier = "pro" if user.role == "admin" else "free"
+        org = _org_for_user(db, user)
+        org_type = (org.org_type if org else "fleet") or "fleet"
+        plan_tier = (org.plan_tier if org else "free") or "free"
+        if org_type == "personal":
+            tier = plan_tier
+            trip_limit = 0 if tier == "pro" else PERSONAL_FREE_TRIP_LIMIT
+            label = (
+                "Personal Pro (unlimited trips)"
+                if tier == "pro"
+                else f"Personal Free (0 of {PERSONAL_FREE_TRIP_LIMIT} trips used)"
+            )
+        else:
+            tier = plan_tier
+            trip_limit = 0
+            seats = org.max_drivers if org else FLEET_FREE_MAX_DRIVERS
+            if user.role == "admin":
+                label = (
+                    f"Fleet Pro ({seats} driver seats)"
+                    if tier == "pro"
+                    else f"Fleet Free ({seats} driver seats)"
+                )
+            else:
+                label = f"Fleet Driver ({tier.title()} org)"
         ent = PlanEntitlement(
             user_id=user.id,
             tier=tier,
             free_trips_used=0,
-            free_trips_limit=10,
-            status_label="Fleet Pro Organization" if tier == "pro" else "Free Tier (0 of 10 trips used)",
+            free_trips_limit=trip_limit,
+            status_label=label,
         )
         db.add(ent)
         db.commit()
@@ -79,11 +125,24 @@ def get_billing_status(
 ):
     """Read-only mobile Plan Entitlement endpoint (Apple 3.1.1 & Play Payments compliant)."""
     ent = _get_or_create_entitlement(db, user)
+    org = _org_for_user(db, user)
+    org_type = (org.org_type if org else None) or "fleet"
+    plan_tier = (org.plan_tier if org else ent.tier) or "free"
+    max_drivers = org.max_drivers if org else None
+    drivers_used = _drivers_used(db, org.id) if org else 0
+    account_mode = "personal" if org_type == "personal" else "fleet"
+
     return {
-        "tier": ent.tier,
+        "tier": ent.tier if org_type == "personal" else plan_tier,
+        "accountMode": account_mode,
+        "orgType": org_type,
+        "planTier": plan_tier,
+        "maxDrivers": max_drivers,
+        "driversUsed": drivers_used,
         "freeTripsUsed": ent.free_trips_used,
         "freeTripsLimit": ent.free_trips_limit,
         "statusLabel": ent.status_label,
+        "isOrgOwner": bool(getattr(user, "is_org_owner", False)),
         "syncedAt": (ent.updated_at or datetime.now(timezone.utc)).isoformat(),
     }
 
@@ -96,6 +155,7 @@ def create_web_invoice(
 ):
     """Web Portal Only: Generate downloadable invoice with bank transfer details."""
     inv = BillingInvoice(
+        organization_id=user.organization_id,
         user_id=user.id,
         plan_code=payload.plan_code,
         amount=payload.amount,
@@ -151,8 +211,11 @@ def admin_list_invoices(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Web Portal Only: Admin lists all customer invoices awaiting/after verification."""
-    rows = db.query(BillingInvoice).order_by(desc(BillingInvoice.created_at)).all()
+    """Web Portal Only: Admin lists organization invoices awaiting/after verification."""
+    query = db.query(BillingInvoice)
+    if admin.organization_id:
+        query = query.filter(BillingInvoice.organization_id == admin.organization_id)
+    rows = query.order_by(desc(BillingInvoice.created_at)).all()
     return {"invoices": [_serialize_invoice(r) for r in rows]}
 
 
@@ -163,29 +226,18 @@ def admin_verify_invoice(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Web Portal Only: Admin verifies manual transfer proof and activates Pro Plan Entitlement."""
-    inv = db.query(BillingInvoice).filter(BillingInvoice.id == invoice_id).first()
-    if not inv:
-        raise HTTPException(status_code=404, detail="Invoice not found.")
-
-    now = datetime.now(timezone.utc)
-    inv.verified_by = admin.id
-    inv.verified_at = now
-    if payload.approved:
-        inv.status = "verified"
-        inv.rejection_reason = None
-        target_user = db.query(User).filter(User.id == inv.user_id).first()
-        if target_user:
-            ent = _get_or_create_entitlement(db, target_user)
-            ent.tier = "pro"
-            ent.status_label = "Fleet Pro Active"
-    else:
-        inv.status = "rejected"
-        inv.rejection_reason = payload.rejection_reason or "Transfer verification failed."
-
-    db.commit()
-    db.refresh(inv)
-    return _serialize_invoice(inv)
+    """
+    Fleet Managers can no longer self-approve Pro upgrades.
+    Cross-tenant payment verification is restricted to Platform Superadmin
+    via PATCH /api/superadmin/billing/invoices/{id}/verify.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            "Invoice verification is restricted to Platform Superadmin. "
+            "Submit payment proof and wait for platform review."
+        ),
+    )
 
 
 @router.post("/devices/push-token")
@@ -219,11 +271,49 @@ def unregister_push_token(
 
 
 @router.get("/config/mobile")
-def get_mobile_config():
-    """Public mobile remote config + Fleet Policy Bounds."""
+def get_mobile_config(db: Session = Depends(get_db)):
+    """Public mobile remote config + Fleet Policy Bounds (platform settings aware)."""
+    try:
+        from backend.app.services.platform_settings import get_or_create_platform_settings
+
+        cfg = get_or_create_platform_settings(db)
+        min_ios = cfg.min_ios_version or settings.MIN_IOS_VERSION
+        min_android = cfg.min_android_version or settings.MIN_ANDROID_VERSION
+        modules = {
+            "drowsinessEnabled": bool(cfg.drowsiness_enabled),
+            "distractionEnabled": bool(cfg.distraction_enabled),
+            "phoneDetectionEnabled": bool(cfg.phone_detection_enabled),
+            "weaponDetectionEnabled": bool(cfg.weapon_detection_enabled),
+            "accidentDetectionEnabled": bool(cfg.accident_detection_enabled),
+        }
+        accident = {
+            "gForceThreshold": float(cfg.accident_g_force_threshold),
+            "speedDropKmh": float(cfg.accident_speed_drop_kmh),
+            "speedDropWindowS": float(cfg.accident_speed_drop_window_s),
+            "cooldownSeconds": float(cfg.accident_cooldown_seconds),
+        }
+    except Exception:
+        min_ios = settings.MIN_IOS_VERSION
+        min_android = settings.MIN_ANDROID_VERSION
+        modules = {
+            "drowsinessEnabled": True,
+            "distractionEnabled": True,
+            "phoneDetectionEnabled": True,
+            "weaponDetectionEnabled": True,
+            "accidentDetectionEnabled": True,
+        }
+        accident = {
+            "gForceThreshold": 3.0,
+            "speedDropKmh": 25.0,
+            "speedDropWindowS": 3.0,
+            "cooldownSeconds": 30.0,
+        }
+
     return {
-        "minIosVersion": settings.MIN_IOS_VERSION,
-        "minAndroidVersion": settings.MIN_ANDROID_VERSION,
+        "minIosVersion": min_ios,
+        "minAndroidVersion": min_android,
+        "modules": modules,
+        "accident": accident,
         "fleetPolicyBounds": {
             "minDrowsyMs": 700,
             "maxDrowsyMs": 1800,

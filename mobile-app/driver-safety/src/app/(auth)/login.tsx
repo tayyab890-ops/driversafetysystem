@@ -1,8 +1,9 @@
-import * as AppleAuthentication from 'expo-apple-authentication';
+import { Ionicons } from '@expo/vector-icons';
 import { Link, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../components/ui/ActionButton';
+import { ErrorBanner } from '../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
@@ -13,21 +14,12 @@ import { Spacing, Typography } from '../../theme/tokens';
 export default function LoginScreen() {
   const router = useRouter();
   const { auth } = useAppModules();
-  const { palette, isDark } = useCalmTheme();
+  const { palette } = useCalmTheme();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [appleAvailable, setAppleAvailable] = useState(false);
-
-  useEffect(() => {
-    void auth.isAppleSignInAvailable().then(setAppleAvailable);
-  }, [auth]);
-
-  const routeAfterAuth = (role: 'driver' | 'admin') => {
-    router.replace(role === 'admin' ? '/(admin)/(tabs)' : '/(driver)/(tabs)');
-  };
 
   const handlePasswordLogin = async () => {
     setError('');
@@ -38,35 +30,9 @@ export default function LoginScreen() {
     setLoading(true);
     try {
       const session = await auth.signInWithPassword(email.trim(), password);
-      routeAfterAuth(session.account.role);
+      router.replace(session.account.role === 'admin' ? '/(admin)/(tabs)' : '/(driver)/(tabs)');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const session = await auth.signInWithGoogle();
-      routeAfterAuth(session.account.role);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAppleLogin = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const session = await auth.signInWithApple();
-      routeAfterAuth(session.account.role);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Apple sign-in failed.');
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Check your credentials and network.');
     } finally {
       setLoading(false);
     }
@@ -75,17 +41,17 @@ export default function LoginScreen() {
   return (
     <ScreenContainer>
       <View style={styles.header}>
+        <View style={[styles.brandBadge, { backgroundColor: palette.bgElevated, borderColor: palette.borderHairline }]}>
+          <Ionicons name="shield-checkmark" size={22} color={palette.accentPrimary} />
+          <Text style={[styles.brandText, { color: palette.textPrimary }]}>DriveGuard AI</Text>
+        </View>
         <Text style={[styles.title, { color: palette.textPrimary }]}>Sign In</Text>
         <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Access your Driver safety workspace or Fleet Admin console.
+          Sign in with Personal Driver, Fleet Manager, or enrolled Fleet Driver credentials. Your workspace opens by role.
         </Text>
       </View>
 
-      {error ? (
-        <SurfaceCard style={{ backgroundColor: palette.statusCriticalBg, borderColor: palette.statusCritical }}>
-          <Text style={[styles.errorText, { color: palette.statusCritical }]}>{error}</Text>
-        </SurfaceCard>
-      ) : null}
+      {error ? <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} /> : null}
 
       <SurfaceCard style={styles.formCard}>
         <TextField
@@ -95,7 +61,7 @@ export default function LoginScreen() {
           autoCapitalize="none"
           keyboardType="email-address"
           autoComplete="email"
-          placeholder="you@company.com"
+          placeholder="you@email.com"
         />
         <TextField
           label="Password"
@@ -106,48 +72,38 @@ export default function LoginScreen() {
           placeholder="Enter your password"
         />
         <ActionButton
-          label="Sign In with Email"
+          label="Sign In"
           loading={loading}
           onPress={() => void handlePasswordLogin()}
         />
         <Link href="/(auth)/forgot-password" asChild>
-          <ActionButton label="Forgot Password?" variant="ghost" onPress={() => { }} />
+          <ActionButton label="Forgot Password?" variant="ghost" disabled={loading} onPress={() => {}} />
         </Link>
       </SurfaceCard>
 
-      <View style={styles.dividerRow}>
-        <View style={[styles.dividerLine, { backgroundColor: palette.borderHairline }]} />
-        <Text style={[styles.dividerText, { color: palette.textSecondary }]}>or continue with</Text>
-        <View style={[styles.dividerLine, { backgroundColor: palette.borderHairline }]} />
-      </View>
-
-      <View style={styles.oauthCol}>
-        {Platform.OS === 'ios' && appleAvailable ? (
-          <AppleAuthentication.AppleAuthenticationButton
-            buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
-            buttonStyle={
-              isDark
-                ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
-                : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-            }
-            cornerRadius={12}
-            style={styles.appleButton}
-            onPress={() => void handleAppleLogin()}
-          />
-        ) : null}
-
-        <ActionButton
-          label="Continue with Google"
-          variant="secondary"
-          disabled={loading}
-          onPress={() => void handleGoogleLogin()}
-        />
-      </View>
+      <SurfaceCard style={styles.infoCard}>
+        <View style={styles.infoRow}>
+          <Ionicons name="people-outline" size={20} color={palette.accentPrimary} />
+          <View style={styles.infoTextWrap}>
+            <Text style={[styles.infoTitle, { color: palette.textPrimary }]}>Fleet Drivers</Text>
+            <Text style={[styles.infoSub, { color: palette.textSecondary }]}>
+              If your Fleet Manager enrolled you, sign in with the email and temporary password they sent.
+            </Text>
+          </View>
+        </View>
+      </SurfaceCard>
 
       <View style={styles.footer}>
-        <Text style={[styles.footerText, { color: palette.textSecondary }]}>New Driver?</Text>
+        <Text style={[styles.footerText, { color: palette.textSecondary }]}>
+          New to DriveGuard?
+        </Text>
         <Link href="/(auth)/register" asChild>
-          <ActionButton label="Create Driver Account" variant="ghost" onPress={() => { }} />
+          <ActionButton
+            label="Create Account — Personal or Fleet"
+            variant="secondary"
+            disabled={loading}
+            onPress={() => {}}
+          />
         </Link>
       </View>
     </ScreenContainer>
@@ -159,46 +115,59 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
     paddingTop: Spacing.md,
   },
+  brandBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    marginBottom: Spacing.xs,
+  },
+  brandText: {
+    fontSize: Typography.caption,
+    fontWeight: '700',
+  },
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
   },
   subtitle: {
-    fontSize: Typography.body,
-    lineHeight: 22,
+    fontSize: Typography.bodySm,
+    lineHeight: 20,
   },
   formCard: {
     gap: Spacing.md,
   },
-  errorText: {
-    fontSize: Typography.bodySm,
-    fontWeight: '600',
+  infoCard: {
+    gap: Spacing.sm,
   },
-  dividerRow: {
+  infoRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     gap: Spacing.md,
+    alignItems: 'flex-start',
   },
-  dividerLine: {
+  infoTextWrap: {
     flex: 1,
-    height: 1,
+    gap: 2,
   },
-  dividerText: {
+  infoTitle: {
     fontSize: Typography.bodySm,
+    fontWeight: '700',
   },
-  oauthCol: {
-    gap: Spacing.md,
-  },
-  appleButton: {
-    width: '100%',
-    height: 48,
+  infoSub: {
+    fontSize: Typography.caption,
+    lineHeight: 18,
   },
   footer: {
-    alignItems: 'center',
-    gap: Spacing.xs,
+    alignItems: 'stretch',
+    gap: Spacing.sm,
     paddingBottom: Spacing.lg,
   },
   footerText: {
     fontSize: Typography.bodySm,
+    textAlign: 'center',
   },
 });

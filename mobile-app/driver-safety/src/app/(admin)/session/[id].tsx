@@ -1,8 +1,9 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -19,21 +20,42 @@ export default function AdminTripInspectorScreen() {
   const { palette } = useCalmTheme();
 
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [loading, setLoading] = useState(true);
   const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
-  useEffect(() => {
+  const loadTrip = useCallback(async () => {
     if (!id) return;
-    void fleet.listTrips({ page: 1, limit: 100, lifecycleState: 'all' }).then((res) => {
-      setTrip(res.items.find((t) => t.id === id) ?? null);
-    });
+    setLoading(true);
+    setError('');
+    try {
+      const detail = await fleet.getTripDetail(id);
+      setTrip(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load trip details.');
+    } finally {
+      setLoading(false);
+    }
   }, [id, fleet]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadTrip();
+    }, [loadTrip]),
+  );
 
   const handleStopStuckTrip = async () => {
     if (!trip) return;
     setStopping(true);
+    setError('');
+    setSuccess('');
     try {
       const updated = await fleet.stopTrip(trip.id);
       setTrip(updated);
+      setSuccess('Trip completed and closed on server.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to stop trip.');
     } finally {
       setStopping(false);
     }
@@ -45,7 +67,20 @@ export default function AdminTripInspectorScreen() {
         <ActionButton label="Back" variant="ghost" onPress={() => router.back()} />
       </View>
 
-      {!trip ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadTrip()} />
+      ) : null}
+
+      {success ? (
+        <ErrorBanner message={success} tone="success" onDismiss={() => setSuccess('')} />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading trip details...</Text>
+        </SurfaceCard>
+      ) : !trip ? (
         <SurfaceCard>
           <EmptyState
             icon="car-outline"
@@ -99,6 +134,12 @@ export default function AdminTripInspectorScreen() {
 const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   heroCard: {
     alignItems: 'center',

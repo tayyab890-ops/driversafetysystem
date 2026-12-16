@@ -1,8 +1,9 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -20,49 +21,89 @@ export default function DriverTripDetailScreen() {
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [sharing, setSharing] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
+  const loadTrip = useCallback(async () => {
     if (!id) return;
-    void Promise.all([syncQueue.getTripByClientUuid(id), syncQueue.getAlertsForTrip(id)]).then(
-      ([foundTrip, tripAlerts]) => {
-        if (foundTrip) {
-          setTrip(foundTrip);
-          setAlerts(tripAlerts);
-          return;
-        }
-        // Fallback: look up in synced listTrips
-        void syncQueue.listTrips(1, 50).then((res) => {
-          const match = res.items.find((t) => t.id === id || t.clientUuid === id) ?? null;
-          setTrip(match);
-          if (match) {
-            void syncQueue.getAlertsForTrip(match.id).then(setAlerts);
-          }
-        });
-      },
-    );
+    setLoading(true);
+    setError('');
+    try {
+      const [foundTrip, tripAlerts] = await Promise.all([
+        syncQueue.getTripByClientUuid(id),
+        syncQueue.getAlertsForTrip(id),
+      ]);
+      if (foundTrip) {
+        setTrip(foundTrip);
+        setAlerts(tripAlerts);
+        return;
+      }
+      const res = await syncQueue.listTrips(1, 50);
+      const match = res.items.find((t) => t.id === id || t.clientUuid === id) ?? null;
+      setTrip(match);
+      if (match) {
+        const fetchedAlerts = await syncQueue.getAlertsForTrip(match.id);
+        setAlerts(fetchedAlerts);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load trip details.');
+    } finally {
+      setLoading(false);
+    }
   }, [id, syncQueue]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadTrip();
+    }, [loadTrip]),
+  );
 
   const handleShareTrip = async () => {
     if (!trip) return;
-    const summary = [
-      `DriveGuard AI Trip Summary (${trip.id})`,
-      `Vehicle: ${trip.vehicle}`,
-      `Safety Score: ${trip.safetyScore}/100`,
-      `Duration: ${trip.durationMinutes} min`,
-      `Mileage: ${trip.mileage.toFixed(1)} mi`,
-      `Alerts: ${trip.alertCount} (${trip.criticalAlerts} critical)`,
-    ].join('\n');
-    await platform.shareTextFile(`trip-${trip.id}.txt`, summary, 'text/plain');
+    setSharing(true);
+    setError('');
+    try {
+      const summary = [
+        `DriveGuard AI Trip Summary (${trip.id})`,
+        `Vehicle: ${trip.vehicle}`,
+        `Safety Score: ${trip.safetyScore}/100`,
+        `Duration: ${trip.durationMinutes} min`,
+        `Mileage: ${trip.mileage.toFixed(1)} mi`,
+        `Alerts: ${trip.alertCount} (${trip.criticalAlerts} critical)`,
+      ].join('\n');
+      await platform.shareTextFile(`trip-${trip.id}.txt`, summary, 'text/plain');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to share trip summary.');
+    } finally {
+      setSharing(false);
+    }
   };
 
   return (
     <ScreenContainer>
       <View style={styles.topRow}>
         <ActionButton label="Back" variant="ghost" onPress={() => router.back()} />
-        {trip ? <ActionButton label="Share" variant="secondary" onPress={() => void handleShareTrip()} /> : null}
+        {trip ? (
+          <ActionButton
+            label="Share"
+            variant="secondary"
+            loading={sharing}
+            onPress={() => void handleShareTrip()}
+          />
+        ) : null}
       </View>
 
-      {!trip ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadTrip()} />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading trip summary...</Text>
+        </SurfaceCard>
+      ) : !trip ? (
         <SurfaceCard>
           <EmptyState
             icon="car-outline"
@@ -121,6 +162,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   heroCard: {
     alignItems: 'center',

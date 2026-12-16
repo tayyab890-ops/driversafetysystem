@@ -1,7 +1,7 @@
 """
 DriveGuard AI — Real-Time Monitoring WebSocket Endpoint
 Receives webcam frames from driver, processes through MediaPipe face mesh,
-drowsiness detector, distraction detector, and threat detector.
+drowsiness detector, distraction detector, phone YOLO detector, and threat detector.
 Persists alerts, throttled telemetry, and session statistics to PostgreSQL.
 """
 import asyncio
@@ -10,7 +10,7 @@ import base64
 import logging
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect, Query
@@ -26,17 +26,41 @@ from backend.app.services.safety_score import calculate_composite_safety_score
 from backend.app.ai.face_detection.processor import FaceMeshProcessor
 from backend.app.ai.drowsiness.detector import DrowsinessDetector
 from backend.app.ai.distraction.detector import DistractionDetector
+from backend.app.ai.phone_detection.detector import PhoneDetector
 from backend.app.ai.threat_detection.detector import ThreatDetector
 from backend.app.core.config import settings
 from backend.app.core.security import decode_access_token
+from backend.app.services.email import send_critical_alert_email
 
 logger = logging.getLogger("DriveGuardMonitor")
 
-# AI pipeline singletons
-face_processor = FaceMeshProcessor()
-drowsiness_detector = DrowsinessDetector()
-distraction_detector = DistractionDetector()
-threat_detector = ThreatDetector()
+
+def _phone_metrics_from_result(phone_res: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "detected": phone_res.get("detected", False),
+        "status": phone_res.get("status", "CLEAR"),
+        "confidence": phone_res.get("confidence", 0.0),
+        "boundingBox": phone_res.get("boundingBox"),
+        "durationMs": phone_res.get("durationMs", 0.0),
+        "combinedWithHeadDown": phone_res.get("combinedWithHeadDown", False),
+        "severity": phone_res.get("severity", "low"),
+        "available": phone_res.get("available", False),
+        "modelInfo": phone_res.get("modelInfo"),
+    }
+
+
+def _empty_phone_metrics(available: bool = False) -> Dict[str, Any]:
+    return {
+        "detected": False,
+        "status": "CLEAR",
+        "confidence": 0.0,
+        "boundingBox": None,
+        "durationMs": 0.0,
+        "combinedWithHeadDown": False,
+        "severity": "low",
+        "available": available,
+        "modelInfo": None,
+    }
 
 
 async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Optional[str] = None):
@@ -57,6 +81,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
 
     user_id = payload.get("sub")
     user_role = payload.get("role")
+    user_org_id = payload.get("org_id")
 
     # Validate session and ownership BEFORE accepting WebSocket
     db: Session = SessionLocal()
@@ -66,29 +91,37 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
             await websocket.close(code=4004)
             return
 
-        if user_id != session.driver_id and user_role != "admin":
-            await websocket.close(code=4003)
-            return
+        if user_id != session.driver_id:
+            if user_role != "admin" or (
+                user_org_id and session.organization_id and user_org_id != session.organization_id
+            ):
+                await websocket.close(code=4003)
+                return
 
         driver = db.query(User).filter(User.id == session.driver_id).first()
         driver_name = driver.name if driver else "Commercial Driver"
         driver_id = session.driver_id
+        session_org_id = session.organization_id or (driver.organization_id if driver else None)
+        session_vehicle = session.vehicle or "Vehicle"
     finally:
         db.close()
 
     await ws_manager.connect_monitor(websocket, session_id)
 
     frame_count = 0
-    consecutive_face_lost_frames = 0
+    face_lost_started_ms: Optional[float] = None
     last_face_loss_alert = 0.0
+    last_critical_email_at = 0.0
     active_scenario = "normal"
     had_active_drowsy_alert = False
     had_active_distract_alert = False
+    had_active_phone_alert = False
 
     # Session-isolated detector instances with clean calibration state
     face_processor = FaceMeshProcessor()
     drowsiness_detector = DrowsinessDetector()
     distraction_detector = DistractionDetector()
+    phone_detector = PhoneDetector()
     threat_detector = ThreatDetector()
 
     try:
@@ -164,6 +197,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "confidence": 0.0,
                             "status": "PIPELINE ERROR",
                         },
+                        "phone": _empty_phone_metrics(phone_detector.available),
                         "weapon": {
                             "detected": False,
                             "objectClass": None,
@@ -179,7 +213,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                     continue
 
                 if face_result["face_detected"]:
-                    consecutive_face_lost_frames = 0
+                    face_lost_started_ms = None
                     ear = face_result["ear"]
                     mar = face_result["mar"]
                     yaw = face_result["yaw"]
@@ -193,6 +227,15 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                     # Distraction evaluation
                     # Returns: (status, is_distracted[continuous], severity, is_new_alert[one-shot DB write])
                     distract_status, is_distracted, distract_severity, distract_new_alert = distraction_detector.evaluate(yaw, pitch)
+
+                    head_down = distract_status in ("LOOKING DOWN", "GLANCING DOWN")
+                    # Phone YOLO (object detection — independent of head pose)
+                    phone_res = await asyncio.to_thread(
+                        phone_detector.analyze_frame,
+                        img_bytes,
+                        face_result.get("boundingBox"),
+                        head_down,
+                    )
                     # Threat evaluation
                     threat_scenario = active_scenario if settings.ENABLE_DEV_SIMULATION else "normal"
                     threat_res = await asyncio.to_thread(
@@ -201,6 +244,8 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
 
                     # Composite Safety Score
                     safety_score = calculate_composite_safety_score(ear, pitch, yaw, mar)
+                    if phone_res.get("detected"):
+                        safety_score = max(40, safety_score - (18 if phone_res.get("status") in ("ON_CALL", "TEXTING") else 12))
 
                     # Safety State
                     if safety_score >= 88:
@@ -235,6 +280,14 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         await websocket.send_json({
                             "type": "alert_cleared",
                             "category": "distraction",
+                        })
+
+                    phone_detected = bool(phone_res.get("detected"))
+                    if had_active_phone_alert and not phone_detected:
+                        had_active_phone_alert = False
+                        await websocket.send_json({
+                            "type": "alert_cleared",
+                            "category": "phone",
                         })
 
                     # Head Pose Direction relative to calibrated neutral
@@ -276,6 +329,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "confidence": confidence,
                             "status": distract_status,
                         },
+                        "phone": _phone_metrics_from_result(phone_res),
                         "weapon": {
                             "detected": threat_res.get("detected", False),
                             "objectClass": threat_res.get("objectClass"),
@@ -312,6 +366,21 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                                 "pitch_angle": pitch,
                                 "yaw_angle": yaw,
                             })
+                    if phone_detected:
+                        had_active_phone_alert = True
+                        if phone_res.get("is_new_alert"):
+                            phone_status = phone_res.get("status", "PHONE_DETECTED")
+                            alerts_to_save.append({
+                                "category": "phone",
+                                "title": phone_status.replace("_", " "),
+                                "description": (
+                                    f"Phone object detected ({phone_status}). "
+                                    f"Confidence: {phone_res.get('confidence', 0):.2f}. "
+                                    f"Safety rating: {safety_score}/100."
+                                ),
+                                "severity": phone_res.get("severity", "high"),
+                                "object_class": phone_status.lower(),
+                            })
                     if threat_res.get("detected"):
                         alerts_to_save.append({
                             "category": "weapon",
@@ -329,6 +398,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             created_alerts = []
                             for alert_to_save in alerts_to_save:
                                 new_alert = SafetyAlert(
+                                    organization_id=session_org_id,
                                     session_id=session_id,
                                     driver_id=driver_id,
                                     category=alert_to_save["category"],
@@ -376,13 +446,37 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                                         "driverName": driver_name,
                                         "driverId": driver_id,
                                         "sessionId": session_id,
+                                        "vehicle": session_vehicle,
                                         "confidence": confidence,
                                         "description": new_alert.description,
                                     },
                                 }
                                 await websocket.send_json(alert_event)
                                 await ws_manager.broadcast_to_driver(driver_id, alert_event)
-                                await ws_manager.broadcast_to_admins(alert_event)
+                                await ws_manager.broadcast_to_admins(alert_event, organization_id=session_org_id)
+
+                                # Rate-limited critical alert email to org Fleet Manager(s)
+                                if new_alert.severity == "critical" and (now - last_critical_email_at) >= 60.0:
+                                    last_critical_email_at = now
+                                    admins_q = alert_db.query(User).filter(User.role == "admin", User.is_active == True)  # noqa: E712
+                                    if session_org_id:
+                                        admins_q = admins_q.filter(User.organization_id == session_org_id)
+                                    org_admins = admins_q.limit(3).all()
+                                    ts_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                                    for adm in org_admins:
+                                        asyncio.create_task(
+                                            asyncio.to_thread(
+                                                send_critical_alert_email,
+                                                adm.email,
+                                                adm.name,
+                                                driver_name,
+                                                session_vehicle,
+                                                new_alert.title,
+                                                new_alert.severity,
+                                                new_alert.description,
+                                                ts_utc,
+                                            )
+                                        )
                         except Exception as ex:
                             logger.error(f"Failed to persist alert: {ex}")
                         finally:
@@ -417,12 +511,30 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             telem_db.close()
 
                 else:
-                    # Face NOT detected
-                    consecutive_face_lost_frames += 1
+                    # Face NOT detected (evaluated in elapsed milliseconds, invariant to FPS)
+                    now_ms = time.monotonic() * 1000.0
+                    if face_lost_started_ms is None:
+                        face_lost_started_ms = now_ms
+                    face_lost_ms = now_ms - face_lost_started_ms
 
-                    # Trigger prolonged face absence alert if missing for > 25 frames (~2.5s)
+                    # Still run phone YOLO — phone use can obscure the face
+                    phone_res = await asyncio.to_thread(
+                        phone_detector.analyze_frame,
+                        img_bytes,
+                        None,
+                        False,
+                    )
+                    phone_detected = bool(phone_res.get("detected"))
+                    if had_active_phone_alert and not phone_detected:
+                        had_active_phone_alert = False
+                        await websocket.send_json({
+                            "type": "alert_cleared",
+                            "category": "phone",
+                        })
+
+                    # Trigger prolonged face absence alert if missing for >= 2500ms
                     face_alert = None
-                    if consecutive_face_lost_frames >= 25 and (now - last_face_loss_alert > 8.0):
+                    if face_lost_ms >= 2500.0 and (now - last_face_loss_alert > 8.0):
                         last_face_loss_alert = now
                         face_alert = {
                             "category": "face_absent",
@@ -435,6 +547,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         f_db = SessionLocal()
                         try:
                             alert_obj = SafetyAlert(
+                                organization_id=session_org_id,
                                 session_id=session_id,
                                 driver_id=driver_id,
                                 category=face_alert["category"],
@@ -462,17 +575,75 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                                     "driverName": driver_name,
                                     "driverId": driver_id,
                                     "sessionId": session_id,
+                                    "vehicle": session_vehicle,
                                     "confidence": 0.0,
                                     "description": alert_obj.description,
                                 },
                             }
                             await websocket.send_json(evt)
                             await ws_manager.broadcast_to_driver(driver_id, evt)
-                            await ws_manager.broadcast_to_admins(evt)
+                            await ws_manager.broadcast_to_admins(evt, organization_id=session_org_id)
                         except Exception as ex:
                             logger.error(f"Failed to persist face absence alert: {ex}")
                         finally:
                             f_db.close()
+
+                    if phone_detected and phone_res.get("is_new_alert"):
+                        had_active_phone_alert = True
+                        phone_status = phone_res.get("status", "PHONE_DETECTED")
+                        p_db = SessionLocal()
+                        try:
+                            phone_alert = SafetyAlert(
+                                organization_id=session_org_id,
+                                session_id=session_id,
+                                driver_id=driver_id,
+                                category="phone",
+                                title=phone_status.replace("_", " "),
+                                description=(
+                                    f"Phone object detected ({phone_status}) while face was not visible. "
+                                    f"Confidence: {phone_res.get('confidence', 0):.2f}."
+                                ),
+                                severity=phone_res.get("severity", "high"),
+                                confidence=float(phone_res.get("confidence") or 0.0),
+                                object_class=phone_status.lower(),
+                            )
+                            p_db.add(phone_alert)
+                            ses = p_db.query(DrivingSession).filter(DrivingSession.id == session_id).first()
+                            if ses:
+                                ses.alert_count = (ses.alert_count or 0) + 1
+                                if phone_alert.severity in ("high", "critical"):
+                                    ses.critical_alerts = (ses.critical_alerts or 0) + 1
+                            p_db.commit()
+                            p_db.refresh(phone_alert)
+                            phone_evt = {
+                                "type": "alert_created",
+                                "alert": {
+                                    "id": phone_alert.id,
+                                    "category": phone_alert.category,
+                                    "title": phone_alert.title,
+                                    "severity": phone_alert.severity,
+                                    "timestamp": datetime.now(timezone.utc).strftime("%I:%M:%S %p"),
+                                    "driverName": driver_name,
+                                    "driverId": driver_id,
+                                    "sessionId": session_id,
+                                    "vehicle": session_vehicle,
+                                    "confidence": phone_alert.confidence,
+                                    "description": phone_alert.description,
+                                },
+                            }
+                            await websocket.send_json(phone_evt)
+                            await ws_manager.broadcast_to_driver(driver_id, phone_evt)
+                            await ws_manager.broadcast_to_admins(phone_evt, organization_id=session_org_id)
+                        except Exception as ex:
+                            logger.error(f"Failed to persist phone alert (no-face path): {ex}")
+                        finally:
+                            p_db.close()
+                    elif phone_detected:
+                        had_active_phone_alert = True
+
+                    safety_score = 75 if face_lost_ms < 2500.0 else 60
+                    if phone_detected:
+                        safety_score = max(40, safety_score - 15)
 
                     metrics = {
                         "type": "metrics",
@@ -480,8 +651,8 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         "latencyMs": face_result.get("latency_ms", 12),
                         "faceDetected": False,
                         "faceConfidence": 0.0,
-                        "safetyScore": 75 if consecutive_face_lost_frames < 25 else 60,
-                        "safetyState": "warning" if consecutive_face_lost_frames >= 25 else "caution",
+                        "safetyScore": safety_score,
+                        "safetyState": "warning" if face_lost_ms >= 2500.0 or phone_detected else "caution",
                         "boundingBox": None,
                         "drowsiness": {
                             "eyeState": "open",
@@ -499,6 +670,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "confidence": 0.0,
                             "status": "FACE NOT DETECTED",
                         },
+                        "phone": _phone_metrics_from_result(phone_res),
                         "weapon": {
                             "detected": False,
                             "objectClass": None,
@@ -528,6 +700,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                     "error": "frame_processing_exception",
                     "drowsiness": {"eyeState": "open", "ear": 0.0, "yawnDetected": False, "blinkRatePerMin": 0, "confidence": 0.0, "status": "PROCESSING ERROR"},
                     "distraction": {"headPose": "forward", "yaw": 0.0, "pitch": 0.0, "roll": 0.0, "confidence": 0.0, "status": "PROCESSING ERROR"},
+                    "phone": _empty_phone_metrics(False),
                     "weapon": {"detected": False, "objectClass": None, "confidence": 0.0, "requiresVerification": True, "severity": "low"},
                 })
 
@@ -567,7 +740,7 @@ async def driver_dashboard_websocket(websocket: WebSocket, user_id: str, token: 
 
 
 async def admin_dashboard_websocket(websocket: WebSocket, token: Optional[str] = None):
-    """WebSocket for admin fleet dashboard real-time updates (admin JWT-authenticated)."""
+    """WebSocket for admin fleet dashboard real-time updates (admin JWT + org tenant scoped)."""
     if not token:
         await websocket.close(code=4001)
         return
@@ -579,7 +752,16 @@ async def admin_dashboard_websocket(websocket: WebSocket, token: Optional[str] =
         await websocket.close(code=4003)
         return
 
-    await ws_manager.connect_admin(websocket)
+    org_id = payload.get("org_id")
+    if not org_id:
+        db = SessionLocal()
+        try:
+            adm = db.query(User).filter(User.id == payload.get("sub")).first()
+            org_id = adm.organization_id if adm else None
+        finally:
+            db.close()
+
+    await ws_manager.connect_admin(websocket, organization_id=org_id)
     try:
         while True:
             data = await websocket.receive_text()

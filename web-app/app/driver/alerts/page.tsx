@@ -97,6 +97,8 @@ export default function DriverAlertsPage() {
         return <Eye size={14} className="text-[var(--primary-blue)]" />;
       case 'distraction':
         return <Compass size={14} className="text-[var(--warning-amber)]" />;
+      case 'phone':
+        return <Compass size={14} className="text-[var(--warning-amber)]" />;
       case 'weapon':
         return <ShieldAlert size={14} className="text-[var(--alert-coral)]" />;
       case 'face_absent':
@@ -163,6 +165,7 @@ export default function DriverAlertsPage() {
                 <option value="all">All Categories</option>
                 <option value="drowsiness">Drowsiness</option>
                 <option value="distraction">Distraction</option>
+                <option value="phone">Phone</option>
                 <option value="weapon">Weapon Candidate</option>
                 <option value="face_absent">Face Absent / Obscured</option>
               </select>

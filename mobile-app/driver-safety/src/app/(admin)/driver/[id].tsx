@@ -1,8 +1,9 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -19,32 +20,50 @@ export default function AdminDriverDetailScreen() {
   const { palette } = useCalmTheme();
 
   const [driver, setDriver] = useState<DriverDetail | null>(null);
+  const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
+  const loadDriver = useCallback(async () => {
     if (!id) return;
-    let active = true;
-    void fleet
-      .getDriverDetail(id)
-      .then((detail) => {
-        if (active) setDriver(detail);
-      })
-      .catch(() => {
-        if (active) setDriver(null);
-      });
-    return () => {
-      active = false;
-    };
+    setLoading(true);
+    setError('');
+    try {
+      const detail = await fleet.getDriverDetail(id);
+      setDriver(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load driver profile.');
+    } finally {
+      setLoading(false);
+    }
   }, [id, fleet]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadDriver();
+    }, [loadDriver]),
+  );
 
   const handleToggleStatus = async () => {
     if (!driver) return;
     setUpdating(true);
+    setError('');
     try {
       const next = await fleet.toggleDriverStatus(driver.id);
       setDriver({ ...driver, isActive: next.isActive });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update driver status.');
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const handleCallDriver = async (phone: string) => {
+    setError('');
+    try {
+      await fleet.callDriver(phone);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to open phone dialer.');
     }
   };
 
@@ -54,7 +73,16 @@ export default function AdminDriverDetailScreen() {
         <ActionButton label="Back" variant="ghost" onPress={() => router.back()} />
       </View>
 
-      {!driver ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadDriver()} />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading driver profile...</Text>
+        </SurfaceCard>
+      ) : !driver ? (
         <SurfaceCard>
           <EmptyState
             icon="person-outline"
@@ -65,7 +93,7 @@ export default function AdminDriverDetailScreen() {
       ) : (
         <>
           <SurfaceCard style={styles.heroCard}>
-            <SafetyScoreRing score={driver.safetyScore} />
+            <SafetyScoreRing score={driver.totalTrips > 0 ? driver.safetyScore : null} />
             <Text style={[styles.title, { color: palette.textPrimary }]}>{driver.name}</Text>
             <Text style={[styles.sub, { color: palette.textSecondary }]}>
               {driver.vehicle} • {driver.email}
@@ -83,7 +111,7 @@ export default function AdminDriverDetailScreen() {
             {driver.phone ? (
               <ActionButton
                 label={`Call Driver (${driver.phone})`}
-                onPress={() => void fleet.callDriver(driver.phone!)}
+                onPress={() => void handleCallDriver(driver.phone!)}
               />
             ) : null}
             <ActionButton
@@ -120,6 +148,12 @@ export default function AdminDriverDetailScreen() {
 const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   heroCard: {
     alignItems: 'center',

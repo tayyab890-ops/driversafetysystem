@@ -73,7 +73,7 @@ export default function LandingPage() {
       yawn: false,
       yaw: 34.2,
       pitch: -26.0,
-      poseStatus: 'PHONE / DOWNWARD GAZE' as const,
+      poseStatus: 'LOOKING DOWN' as const,
       headPose: 'right' as const,
       threatDetected: false,
     },

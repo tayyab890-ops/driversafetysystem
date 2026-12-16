@@ -1,29 +1,63 @@
 """
-DriveGuard AI — Admin Dashboard & Fleet Management Routes
+DriveGuard AI — Admin Dashboard & Fleet Management Routes (SaaS Multi-Tenant Scoped)
 """
+import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from backend.app.core.permissions import require_admin
 from backend.app.core.security import hash_password
 from backend.app.database.connection import get_db
-from backend.app.models.user import User
-from backend.app.models.session import DrivingSession
 from backend.app.models.alert import SafetyAlert
+from backend.app.models.mobile_extensions import PlanEntitlement
+from backend.app.models.organization import (
+    FLEET_FREE_MAX_DRIVERS,
+    FLEET_PRO_MAX_DRIVERS,
+    Organization,
+)
+from backend.app.models.session import DrivingSession
+from backend.app.models.user import User
+from backend.app.services.email import send_driver_credentials_email
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
 
+def _generate_temp_password() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    part1 = "".join(secrets.choice(alphabet) for _ in range(4))
+    part2 = "".join(secrets.choice(alphabet) for _ in range(4))
+    return f"DG-{part1}-{part2}!"
+
+
 class AdminCreateDriverRequest(BaseModel):
-    name: str
+    name: str = Field(..., min_length=2, max_length=100)
     email: EmailStr
-    password: Optional[str] = "DriveGuard2026!"
+    password: Optional[str] = Field(default=None, max_length=128)
     vehicle: Optional[str] = None
     phone: Optional[str] = None
+    send_email: bool = True
+
+
+def _scope_users(query, admin: User):
+    if admin.organization_id:
+        return query.filter(User.organization_id == admin.organization_id)
+    return query
+
+
+def _scope_sessions(query, admin: User):
+    if admin.organization_id:
+        return query.filter(DrivingSession.organization_id == admin.organization_id)
+    return query
+
+
+def _scope_alerts(query, admin: User):
+    if admin.organization_id:
+        return query.filter(SafetyAlert.organization_id == admin.organization_id)
+    return query
 
 
 def _serialize_alert_admin(alert: SafetyAlert, db: Session) -> dict:
@@ -123,44 +157,53 @@ def get_admin_dashboard(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Fleet operations center dashboard — stat modules, active sessions, trends, alerts."""
+    """Fleet operations center dashboard — strictly scoped to admin's organization."""
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
-    enrolled_drivers = db.query(User).filter(User.role == "driver", User.is_active == True).count()  # noqa: E712
-    active_feeds = db.query(DrivingSession).filter(DrivingSession.status == "active").count()
-    alerts_today = db.query(SafetyAlert).filter(SafetyAlert.timestamp >= today_start).count()
-    drowsiness_events = db.query(SafetyAlert).filter(
-        SafetyAlert.timestamp >= today_start, SafetyAlert.category == "drowsiness"
-    ).count()
-    distraction_events = db.query(SafetyAlert).filter(
-        SafetyAlert.timestamp >= today_start, SafetyAlert.category == "distraction"
-    ).count()
-    threat_detections = db.query(SafetyAlert).filter(SafetyAlert.category == "weapon").count()
-    safety_violations = db.query(SafetyAlert).filter(
-        SafetyAlert.timestamp >= today_start,
-        SafetyAlert.severity.in_(["high", "critical"]),
+    enrolled_drivers = _scope_users(
+        db.query(User).filter(User.role == "driver", User.is_active == True),  # noqa: E712
+        user,
     ).count()
 
-    all_fleet_sessions = db.query(DrivingSession).all()
+    active_sessions_q = (
+        _scope_sessions(
+            db.query(DrivingSession).filter(
+                DrivingSession.lifecycle_state != "completed",
+                DrivingSession.status != "completed",
+            ),
+            user,
+        )
+        .order_by(desc(DrivingSession.start_time))
+        .limit(20)
+        .all()
+    )
+    active_feeds = len(active_sessions_q)
+
+    alerts_today_q = _scope_alerts(
+        db.query(SafetyAlert).filter(SafetyAlert.timestamp >= today_start),
+        user,
+    )
+    alerts_today = alerts_today_q.count()
+    drowsiness_events = alerts_today_q.filter(SafetyAlert.category == "drowsiness").count()
+    distraction_events = alerts_today_q.filter(SafetyAlert.category == "distraction").count()
+    face_absent_events = alerts_today_q.filter(SafetyAlert.category == "face_absent").count()
+    threat_detections = _scope_alerts(
+        db.query(SafetyAlert).filter(SafetyAlert.category == "weapon"),
+        user,
+    ).count()
+    safety_violations = alerts_today_q.filter(SafetyAlert.severity.in_(["high", "critical"])).count()
+
+    all_fleet_sessions = _scope_sessions(db.query(DrivingSession), user).all()
     fleet_safety_score = (
         int(sum(s.safety_score for s in all_fleet_sessions) / len(all_fleet_sessions))
         if all_fleet_sessions
         else 100
     )
-    total_alerts_count = db.query(SafetyAlert).count()
+    total_alerts_count = _scope_alerts(db.query(SafetyAlert), user).count()
     total_sessions_count = len(all_fleet_sessions)
-    resolved_alerts_today = db.query(SafetyAlert).filter(
-        SafetyAlert.timestamp >= today_start, SafetyAlert.acknowledged == True  # noqa: E712
+    resolved_alerts_today = alerts_today_q.filter(
+        SafetyAlert.admin_triage_status != "pending"
     ).count()
-
-    # Active sessions (all active fleet sessions)
-    active_sessions_q = (
-        db.query(DrivingSession)
-        .filter(DrivingSession.status.in_(["active", "warning", "critical"]))
-        .order_by(desc(DrivingSession.start_time))
-        .limit(20)
-        .all()
-    )
 
     # Fleet trend — last 7 days
     fleet_trend = []
@@ -168,24 +211,19 @@ def get_admin_dashboard(
         day = datetime.now(timezone.utc) - timedelta(days=i)
         day_start = day.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
-        drowsy_count = db.query(SafetyAlert).filter(
-            SafetyAlert.timestamp >= day_start,
-            SafetyAlert.timestamp < day_end,
-            SafetyAlert.category == "drowsiness",
-        ).count()
-        distract_count = db.query(SafetyAlert).filter(
-            SafetyAlert.timestamp >= day_start,
-            SafetyAlert.timestamp < day_end,
-            SafetyAlert.category == "distraction",
-        ).count()
-        other_count = db.query(SafetyAlert).filter(
-            SafetyAlert.timestamp >= day_start,
-            SafetyAlert.timestamp < day_end,
-            SafetyAlert.category.notin_(["drowsiness", "distraction"]),
-        ).count()
-        day_sessions_count = db.query(DrivingSession).filter(
-            DrivingSession.start_time >= day_start,
-            DrivingSession.start_time < day_end,
+        day_alerts = _scope_alerts(
+            db.query(SafetyAlert).filter(SafetyAlert.timestamp >= day_start, SafetyAlert.timestamp < day_end),
+            user,
+        )
+        drowsy_count = day_alerts.filter(SafetyAlert.category == "drowsiness").count()
+        distract_count = day_alerts.filter(SafetyAlert.category == "distraction").count()
+        other_count = day_alerts.filter(SafetyAlert.category.notin_(["drowsiness", "distraction"])).count()
+        day_sessions_count = _scope_sessions(
+            db.query(DrivingSession).filter(
+                DrivingSession.start_time >= day_start,
+                DrivingSession.start_time < day_end,
+            ),
+            user,
         ).count()
         fleet_trend.append({
             "day": "Today" if i == 0 else day.strftime("%a"),
@@ -196,12 +234,14 @@ def get_admin_dashboard(
             "sessions": day_sessions_count,
         })
 
-    # Priority alerts (unacknowledged, high/critical, recent)
+    # Priority alerts (pending admin triage, high/critical, recent)
     priority_alerts = (
-        db.query(SafetyAlert)
-        .filter(
-            SafetyAlert.acknowledged == False,  # noqa: E712
-            SafetyAlert.severity.in_(["high", "critical"]),
+        _scope_alerts(
+            db.query(SafetyAlert).filter(
+                SafetyAlert.admin_triage_status == "pending",
+                SafetyAlert.severity.in_(["high", "critical"]),
+            ),
+            user,
         )
         .order_by(desc(SafetyAlert.timestamp))
         .limit(10)
@@ -211,11 +251,11 @@ def get_admin_dashboard(
     return {
         "enrolledDrivers": enrolled_drivers,
         "activeFeeds": active_feeds,
-        "activeTripsCount": len(active_sessions_q),
+        "activeTripsCount": active_feeds,
         "alertsToday": alerts_today,
         "drowsinessEvents": drowsiness_events,
         "distractionEvents": distraction_events,
-        "faceAbsentEvents": db.query(SafetyAlert).filter(SafetyAlert.category == "face_absent", SafetyAlert.timestamp >= today_start).count(),
+        "faceAbsentEvents": face_absent_events,
         "threatDetections": threat_detections,
         "safetyViolations": safety_violations,
         "fleetSafetyScore": fleet_safety_score,
@@ -237,10 +277,14 @@ def list_drivers(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """Paginated driver directory for admin."""
-    query = db.query(User).filter(User.role == "driver")
+    """Paginated driver directory strictly scoped to admin's organization."""
+    query = _scope_users(db.query(User).filter(User.role == "driver"), user)
     if search:
-        query = query.filter(User.name.ilike(f"%{search}%") | User.email.ilike(f"%{search}%"))
+        query = query.filter(
+            User.name.ilike(f"%{search}%")
+            | User.email.ilike(f"%{search}%")
+            | User.vehicle_id.ilike(f"%{search}%")
+        )
 
     total = query.count()
     offset = (page - 1) * limit
@@ -248,13 +292,11 @@ def list_drivers(
 
     result = []
     for d in drivers:
-        session_count = db.query(DrivingSession).filter(DrivingSession.driver_id == d.id).count()
         d_sessions = db.query(DrivingSession).filter(DrivingSession.driver_id == d.id).all()
-        avg_score = int(sum(s.safety_score for s in d_sessions) / max(len(d_sessions), 1)) if d_sessions else 100
+        session_count = len(d_sessions)
+        avg_score = int(sum(s.safety_score for s in d_sessions) / max(session_count, 1)) if d_sessions else 100
         alert_count = db.query(SafetyAlert).filter(SafetyAlert.driver_id == d.id).count()
-        active = db.query(DrivingSession).filter(
-            DrivingSession.driver_id == d.id, DrivingSession.status == "active"
-        ).first()
+        active = any(s.lifecycle_state != "completed" and s.status != "completed" for s in d_sessions)
 
         result.append({
             "id": d.id,
@@ -287,23 +329,106 @@ def create_driver_admin(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Admin directly enrolls a new driver in the fleet."""
-    existing = db.query(User).filter(User.email == payload.email.lower().strip()).first()
+    """
+    Fleet Manager enrolls a new Driver into their organization, sets/generates temporary credentials,
+    marks must_change_password=True, and dispatches an onboarding email via SMTP.
+    Rejected for personal orgs and when the fleet seat cap (max_drivers) is reached.
+    """
+    org = None
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+
+    if not org:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Fleet Manager has no organization. Cannot enroll drivers.",
+        )
+    if org.org_type == "personal":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Personal Driver accounts cannot enroll fleet drivers. Create a separate Fleet Manager account.",
+        )
+
+    active_drivers = (
+        db.query(User)
+        .filter(
+            User.organization_id == org.id,
+            User.role == "driver",
+            User.is_active == True,  # noqa: E712
+        )
+        .count()
+    )
+    seat_cap = org.max_drivers or (
+        FLEET_PRO_MAX_DRIVERS if org.plan_tier == "pro" else FLEET_FREE_MAX_DRIVERS
+    )
+    if active_drivers >= seat_cap:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=(
+                f"Driver seat limit reached ({active_drivers}/{seat_cap}). "
+                "Upgrade to Fleet Pro for more seats, or deactivate an existing driver."
+            ),
+        )
+
+    email = payload.email.lower().strip()
+    existing = db.query(User).filter(User.email == email).first()
     if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A user with this email already exists.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with this email already exists.",
+        )
+
+    raw_password = (payload.password or "").strip()
+    if raw_password and len(raw_password) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Temporary password must be at least 8 characters (or leave blank to auto-generate).",
+        )
+    temp_password = raw_password if raw_password else _generate_temp_password()
 
     new_driver = User(
+        organization_id=user.organization_id,
         name=payload.name.strip(),
-        email=payload.email.lower().strip(),
-        hashed_password=hash_password(payload.password or "DriveGuard2026!"),
+        email=email,
+        hashed_password=hash_password(temp_password),
         role="driver",
         vehicle_id=payload.vehicle.strip() if payload.vehicle else None,
         phone=payload.phone.strip() if payload.phone else None,
         is_active=True,
+        must_change_password=True,
+        is_org_owner=False,
     )
     db.add(new_driver)
+    db.flush()
+
+    org_tier = org.plan_tier or "free"
+    db.add(
+        PlanEntitlement(
+            user_id=new_driver.id,
+            tier=org_tier,
+            free_trips_used=0,
+            free_trips_limit=0,
+            status_label=f"Fleet Driver ({org_tier.title()} org)",
+        )
+    )
     db.commit()
     db.refresh(new_driver)
+
+    org_name = "DriveGuard Fleet"
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if org:
+            org_name = org.name
+
+    email_result = {"sent": False, "mode": "skipped", "detail": "Email notification skipped."}
+    if payload.send_email:
+        email_result = send_driver_credentials_email(
+            to_email=new_driver.email,
+            driver_name=new_driver.name,
+            organization_name=org_name,
+            temp_password=temp_password,
+            vehicle=new_driver.vehicle_id or "Unassigned",
+        )
 
     driver_dict = {
         "id": new_driver.id,
@@ -324,6 +449,10 @@ def create_driver_admin(
     return {
         "status": "success",
         "driver": driver_dict,
+        "temporaryPassword": temp_password,
+        "emailSent": bool(email_result.get("sent", False)),
+        "emailMode": str(email_result.get("mode", "log_fallback")),
+        "emailStatus": str(email_result.get("detail", "")),
         **{k: v for k, v in driver_dict.items() if k != "status"},
     }
 
@@ -334,8 +463,11 @@ def toggle_driver_status(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Toggle active/inactive status of a fleet driver."""
-    driver = db.query(User).filter(User.id == driver_id, User.role == "driver").first()
+    """Toggle active/inactive status of a fleet driver in the admin's organization."""
+    driver = _scope_users(
+        db.query(User).filter(User.id == driver_id, User.role == "driver"),
+        user,
+    ).first()
     if not driver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Driver not found")
 
@@ -355,8 +487,11 @@ def get_driver_detail(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Get detailed driver profile for admin view."""
-    driver = db.query(User).filter(User.id == driver_id, User.role == "driver").first()
+    """Get detailed driver profile scoped to admin's organization."""
+    driver = _scope_users(
+        db.query(User).filter(User.id == driver_id, User.role == "driver"),
+        user,
+    ).first()
     if not driver:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Driver not found")
 
@@ -405,21 +540,37 @@ def list_fleet_sessions(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """All fleet monitoring sessions (active, completed, warning, critical) with filtering."""
-    query = db.query(DrivingSession)
+    """All fleet monitoring sessions scoped to admin's organization."""
+    query = _scope_sessions(db.query(DrivingSession), user)
     if status and status != "all":
-        query = query.filter(DrivingSession.status == status)
+        if status == "active":
+            query = query.filter(
+                DrivingSession.lifecycle_state != "completed",
+                DrivingSession.status != "completed",
+            )
+        elif status == "completed":
+            query = query.filter(
+                (DrivingSession.lifecycle_state == "completed") | (DrivingSession.status == "completed")
+            )
+        else:
+            query = query.filter(DrivingSession.status == status)
     if search:
         query = query.join(User, DrivingSession.driver_id == User.id).filter(
-            DrivingSession.id.ilike(f"%{search}%") |
-            DrivingSession.vehicle.ilike(f"%{search}%") |
-            User.name.ilike(f"%{search}%")
+            DrivingSession.id.ilike(f"%{search}%")
+            | DrivingSession.vehicle.ilike(f"%{search}%")
+            | User.name.ilike(f"%{search}%")
         )
 
     total = query.count()
     offset = (page - 1) * limit
     sessions = query.order_by(desc(DrivingSession.start_time)).offset(offset).limit(limit).all()
-    active_count = db.query(DrivingSession).filter(DrivingSession.status == "active").count()
+    active_count = _scope_sessions(
+        db.query(DrivingSession).filter(
+            DrivingSession.lifecycle_state != "completed",
+            DrivingSession.status != "completed",
+        ),
+        user,
+    ).count()
 
     return {
         "sessions": [_serialize_session_admin(s, db) for s in sessions],
@@ -435,10 +586,15 @@ def list_active_sessions(
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """All currently active fleet sessions."""
+    """All currently active fleet sessions for admin's organization."""
     sessions = (
-        db.query(DrivingSession)
-        .filter(DrivingSession.status.in_(["active", "warning", "critical"]))
+        _scope_sessions(
+            db.query(DrivingSession).filter(
+                DrivingSession.lifecycle_state != "completed",
+                DrivingSession.status != "completed",
+            ),
+            user,
+        )
         .order_by(desc(DrivingSession.start_time))
         .all()
     )
@@ -456,8 +612,8 @@ def list_fleet_alerts(
     acknowledged: bool = Query(None),
     triage_status: str = Query(None),
 ):
-    """Paginated fleet alerts with filters across all drivers."""
-    query = db.query(SafetyAlert)
+    """Paginated fleet alerts scoped to admin's organization."""
+    query = _scope_alerts(db.query(SafetyAlert), user)
     if category and category != "all":
         query = query.filter(SafetyAlert.category == category)
     if severity and severity != "all":
@@ -470,7 +626,10 @@ def list_fleet_alerts(
     total = query.count()
     offset = (page - 1) * limit
     alerts = query.order_by(desc(SafetyAlert.timestamp)).offset(offset).limit(limit).all()
-    unack_count = db.query(SafetyAlert).filter(SafetyAlert.acknowledged == False).count()  # noqa: E712
+    unack_count = _scope_alerts(
+        db.query(SafetyAlert).filter(SafetyAlert.admin_triage_status == "pending"),
+        user,
+    ).count()
 
     return {
         "alerts": [_serialize_alert_admin(a, db) for a in alerts],
@@ -487,8 +646,11 @@ def get_fleet_analytics(
     db: Session = Depends(get_db),
     time_range: str = Query("7d"),
 ):
-    """Comprehensive fleet safety analytics for charts & reporting."""
+    """Comprehensive fleet safety analytics scoped to admin's organization."""
     num_days = 90 if time_range == "90d" else 30 if time_range == "30d" else 7
+
+    all_sessions = _scope_sessions(db.query(DrivingSession), user).all()
+    all_alerts = _scope_alerts(db.query(SafetyAlert), user).all()
 
     fleet_score_trend = []
     for i in range(num_days - 1, -1, -1):
@@ -496,9 +658,14 @@ def get_fleet_analytics(
         day_start = day.replace(hour=0, minute=0, second=0, microsecond=0)
         day_end = day_start + timedelta(days=1)
 
-        day_sessions = db.query(DrivingSession).filter(
-            DrivingSession.start_time >= day_start, DrivingSession.start_time < day_end
-        ).all()
+        day_sessions = [
+            s
+            for s in all_sessions
+            if s.start_time
+            and day_start
+            <= (s.start_time.replace(tzinfo=timezone.utc) if s.start_time.tzinfo is None else s.start_time)
+            < day_end
+        ]
 
         day_score = int(sum(s.safety_score for s in day_sessions) / len(day_sessions)) if day_sessions else 100
         fleet_score_trend.append({
@@ -516,10 +683,10 @@ def get_fleet_analytics(
         ("weapon", "Threat Candidate"),
         ("system", "System Diagnostics"),
     ]
+    total_alerts = len(all_alerts)
     category_distribution = []
-    total_alerts = db.query(SafetyAlert).count()
     for cat_key, cat_label in cat_names:
-        count = db.query(SafetyAlert).filter(SafetyAlert.category == cat_key).count()
+        count = sum(1 for a in all_alerts if a.category == cat_key)
         category_distribution.append({
             "label": cat_label,
             "value": count,
@@ -529,7 +696,6 @@ def get_fleet_analytics(
     # Hourly violation curve
     hourly_buckets = ["06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "00:00"]
     hourly_counts = {b: 0 for b in hourly_buckets}
-    all_alerts = db.query(SafetyAlert).all()
     for a in all_alerts:
         if a.timestamp:
             h = a.timestamp.hour
@@ -549,12 +715,11 @@ def get_fleet_analytics(
                 hourly_counts["00:00"] += 1
     hourly_violation_curve = [{"label": b, "value": hourly_counts[b]} for b in hourly_buckets]
 
-    all_sessions = db.query(DrivingSession).all()
     total_hours = round(sum(s.duration_minutes for s in all_sessions) / 60.0, 1)
     avg_attention = int(sum(s.safety_score for s in all_sessions) / len(all_sessions)) if all_sessions else 100
-    critical_alerts = db.query(SafetyAlert).filter(SafetyAlert.severity.in_(["high", "critical"])).count()
+    critical_alerts = sum(1 for a in all_alerts if a.severity in ("high", "critical"))
     critical_ratio = f"{round((critical_alerts / max(total_alerts, 1)) * 100, 1)}%"
-    threat_count = db.query(SafetyAlert).filter(SafetyAlert.category == "weapon").count()
+    threat_count = sum(1 for a in all_alerts if a.category == "weapon")
 
     csv_rows = [
         [item["label"], item["value"], item["percentage"]]

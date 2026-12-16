@@ -14,12 +14,14 @@ from backend.app.database.connection import engine, SessionLocal
 from backend.app.database.base import Base
 
 # Import all models to ensure metadata registration
+import backend.app.models.organization  # noqa: F401
 import backend.app.models.user  # noqa: F401
 import backend.app.models.session  # noqa: F401
 import backend.app.models.alert  # noqa: F401
 import backend.app.models.telemetry  # noqa: F401
 import backend.app.models.refresh_token  # noqa: F401
 import backend.app.models.mobile_extensions  # noqa: F401
+import backend.app.models.superadmin  # noqa: F401
 
 # Import API routes
 from backend.app.api.routes.auth import router as auth_router
@@ -28,6 +30,8 @@ from backend.app.api.routes.admin import router as admin_router
 from backend.app.api.routes.sessions import router as sessions_router
 from backend.app.api.routes.alerts import router as alerts_router
 from backend.app.api.routes.billing_and_devices import router as billing_router
+from backend.app.api.routes.superadmin_auth import router as superadmin_auth_router
+from backend.app.api.routes.superadmin import router as superadmin_router
 
 # Import WebSocket handlers
 from backend.app.websocket.monitoring import (
@@ -68,6 +72,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX if settings.ENV != "production" else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -80,6 +85,8 @@ app.include_router(admin_router, prefix=settings.API_PREFIX)
 app.include_router(sessions_router, prefix=settings.API_PREFIX)
 app.include_router(alerts_router, prefix=settings.API_PREFIX)
 app.include_router(billing_router, prefix=settings.API_PREFIX)
+app.include_router(superadmin_auth_router, prefix=settings.API_PREFIX)
+app.include_router(superadmin_router, prefix=settings.API_PREFIX)
 
 
 # Mount WebSockets

@@ -12,6 +12,7 @@ from sqlalchemy import func, desc
 from backend.app.core.permissions import get_current_user, require_driver
 from backend.app.database.connection import get_db
 from backend.app.models.user import User
+from backend.app.models.organization import Organization
 from backend.app.models.session import DrivingSession
 from backend.app.models.alert import SafetyAlert
 from backend.app.models.telemetry import TelemetryRecord
@@ -278,7 +279,7 @@ def get_driver_dashboard(
 
     # Alertness analysis (count by category)
     alertness_data = []
-    for cat in ["drowsiness", "distraction", "face_absent", "weapon", "system"]:
+    for cat in ["drowsiness", "distraction", "phone", "face_absent", "weapon", "system"]:
         count = (
             db.query(SafetyAlert)
             .filter(SafetyAlert.driver_id == user.id, SafetyAlert.category == cat)
@@ -640,4 +641,32 @@ def update_driver_profile(
         user.phone = payload.phone.strip()[:32] or None
     db.commit()
     db.refresh(user)
-    return UserResponse.model_validate(user)
+
+    org_name = None
+    org_type = None
+    plan_tier = None
+    max_drivers = None
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if org:
+            org_name = org.name
+            org_type = org.org_type
+            plan_tier = org.plan_tier
+            max_drivers = org.max_drivers
+    return UserResponse(
+        id=user.id,
+        name=user.name,
+        email=user.email,
+        role=user.role,
+        organization_id=user.organization_id,
+        organization_name=org_name,
+        org_type=org_type,
+        is_org_owner=bool(getattr(user, "is_org_owner", False)),
+        plan_tier=plan_tier,
+        max_drivers=max_drivers,
+        vehicle_id=user.vehicle_id,
+        phone=user.phone,
+        avatar=user.avatar,
+        is_active=user.is_active,
+        must_change_password=bool(getattr(user, "must_change_password", False)),
+    )

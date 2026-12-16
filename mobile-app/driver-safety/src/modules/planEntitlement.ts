@@ -61,6 +61,8 @@ export class PlanEntitlement {
 
     return {
       tier: 'free',
+      accountMode: 'personal',
+      orgType: 'personal',
       freeTripsUsed: 0,
       freeTripsLimit: 10,
       statusLabel: 'Free Tier (Offline)',
@@ -77,11 +79,15 @@ export class PlanEntitlement {
     if (entitlement.tier === 'pro') {
       return { allowed: true, entitlement };
     }
+    // Fleet seats are not trip quotas; freeTripsLimit 0 means unlimited / N/A
+    if (entitlement.accountMode === 'fleet' || entitlement.orgType === 'fleet' || entitlement.freeTripsLimit <= 0) {
+      return { allowed: true, entitlement };
+    }
     if (entitlement.freeTripsUsed >= entitlement.freeTripsLimit) {
       return {
         allowed: false,
         reason:
-          'Free tier trip allowance reached. Organization administrators manage fleet plans on the DriveGuard Web Portal.',
+          'Personal free trip allowance reached (10 trips). Unlock Personal Pro on the DriveGuard Web Portal.',
         entitlement,
       };
     }

@@ -134,14 +134,15 @@ export class SyncQueue {
     this.initialized = true;
   }
 
-  async startTrip(input: { vehicle?: string } = {}): Promise<Trip> {
+  async startTrip(input: { vehicle?: string; remoteId?: string } = {}): Promise<Trip> {
     await this.init();
     const session = this.auth.getSession();
     if (!session) throw new Error('Must be signed in to start a Trip.');
 
     const clientUuid = makeUuid('trip');
+    const canonicalId = input.remoteId?.trim() || `LOCAL-${clientUuid}`;
     const trip: Trip = {
-      id: `LOCAL-${clientUuid}`,
+      id: canonicalId,
       clientUuid,
       driverId: session.account.id,
       driverName: session.account.name,
@@ -240,6 +241,7 @@ export class SyncQueue {
       severity: SafetyAlert['severity'];
       confidence: number;
       metadata?: SafetyAlert['metadata'];
+      alreadyPersistedOnServer?: boolean;
     },
   ): Promise<SafetyAlert> {
     await this.init();
@@ -262,7 +264,7 @@ export class SyncQueue {
       severity: input.severity,
       confidence: input.confidence,
       adminTriageStatus: 'pending',
-      syncStatus: 'pending',
+      syncStatus: input.alreadyPersistedOnServer ? 'synced' : 'pending',
       metadata: input.metadata,
     };
 
@@ -630,7 +632,7 @@ export class SyncQueue {
           [trip.clientUuid],
         );
         const alertRows = await this.db.getAll<Record<string, unknown>>(
-          `SELECT * FROM safety_alerts WHERE trip_client_uuid = ? ORDER BY timestamp ASC`,
+          `SELECT * FROM safety_alerts WHERE trip_client_uuid = ? AND sync_status = 'pending' ORDER BY timestamp ASC`,
           [trip.clientUuid],
         );
 

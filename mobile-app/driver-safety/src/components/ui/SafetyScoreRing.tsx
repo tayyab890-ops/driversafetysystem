@@ -5,22 +5,24 @@ import { useCalmTheme } from '../../theme/ThemeProvider';
 import { Typography } from '../../theme/tokens';
 
 interface SafetyScoreRingProps {
-  score: number;
+  score: number | null;
   size?: number;
   subtitle?: string;
 }
 
 export function SafetyScoreRing({ score, size = 148, subtitle = 'Safety Score' }: SafetyScoreRingProps) {
   const { palette } = useCalmTheme();
-  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const hasScore = score !== null && Number.isFinite(score);
+  const clamped = hasScore ? Math.max(0, Math.min(100, Math.round(score))) : 0;
   const strokeWidth = 10;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (clamped / 100) * circumference;
+  const offset = hasScore ? circumference - (clamped / 100) * circumference : circumference;
 
-  // Truthful semantic color: never green when score is low
-  const color =
-    clamped >= 85
+  // Truthful semantic color: neutral grey when unavailable, never green when failing/low
+  const color = !hasScore
+    ? palette.textSecondary
+    : clamped >= 85
       ? palette.statusSafe
       : clamped >= 70
         ? palette.accentPrimary
@@ -32,7 +34,7 @@ export function SafetyScoreRing({ score, size = 148, subtitle = 'Safety Score' }
     <View
       style={[styles.container, { width: size, height: size }]}
       accessibilityRole="text"
-      accessibilityLabel={`${subtitle}: ${clamped} out of 100`}
+      accessibilityLabel={hasScore ? `${subtitle}: ${clamped} out of 100` : `${subtitle}: unavailable`}
     >
       <Svg width={size} height={size}>
         <Circle
@@ -62,7 +64,7 @@ export function SafetyScoreRing({ score, size = 148, subtitle = 'Safety Score' }
           style={[styles.score, { color }]}
           maxFontSizeMultiplier={1.4}
         >
-          {clamped}
+          {hasScore ? clamped : '—'}
         </Text>
         <Text
           style={[styles.subtitle, { color: palette.textSecondary }]}

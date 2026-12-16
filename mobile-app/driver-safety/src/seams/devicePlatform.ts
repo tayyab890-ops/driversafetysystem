@@ -51,6 +51,7 @@ export interface DevicePlatform {
 
   // Network Reachability
   isOnline(): Promise<boolean>;
+  subscribeNetworkState(listener: (online: boolean) => void): () => void;
 }
 
 export class FakePlatformAdapter implements DevicePlatform {
@@ -75,6 +76,7 @@ export class FakePlatformAdapter implements DevicePlatform {
   private thermalListeners = new Set<(state: ThermalState) => void>();
   private appStateListeners = new Set<(state: AppLifecycleState) => void>();
   private mileageListeners = new Set<(deltaMiles: number) => void>();
+  private networkListeners = new Set<(online: boolean) => void>();
 
   async vaultGet(key: string): Promise<string | null> {
     return this.vault.get(key) ?? null;
@@ -194,5 +196,15 @@ export class FakePlatformAdapter implements DevicePlatform {
 
   async isOnline(): Promise<boolean> {
     return this.online;
+  }
+
+  emitOnlineState(online: boolean): void {
+    this.online = online;
+    this.networkListeners.forEach((fn) => fn(online));
+  }
+
+  subscribeNetworkState(listener: (online: boolean) => void): () => void {
+    this.networkListeners.add(listener);
+    return () => this.networkListeners.delete(listener);
   }
 }

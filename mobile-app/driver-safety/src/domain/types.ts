@@ -1,15 +1,36 @@
 export type AccountRole = 'driver' | 'admin';
 
+export type OrgType = 'personal' | 'fleet';
+
+export type AccountMode = 'personal' | 'fleet';
+
+export type PlanTier = 'free' | 'pro';
+
 export interface Account {
   id: string;
   name: string;
   email: string;
   role: AccountRole;
+  organizationId?: string;
+  organizationName?: string;
+  orgType?: OrgType;
+  isOrgOwner?: boolean;
+  planTier?: PlanTier;
+  maxDrivers?: number;
+  mustChangePassword?: boolean;
   vehicleId?: string;
   phone?: string;
   avatar?: string;
   isActive: boolean;
   memberSince?: string;
+}
+
+export interface EnrolledDriverResult {
+  driver: DriverSummary;
+  temporaryPassword?: string;
+  emailSent?: boolean;
+  emailMode?: string;
+  emailStatus?: string;
 }
 
 export interface DeviceSession {
@@ -50,7 +71,7 @@ export interface Trip {
   syncStatus: SyncStatus;
 }
 
-export type AlertCategory = 'drowsiness' | 'distraction' | 'face_absent';
+export type AlertCategory = 'drowsiness' | 'distraction' | 'phone' | 'weapon' | 'face_absent';
 
 export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -122,13 +143,17 @@ export interface DriverPreferences {
   optInMileage: boolean;
 }
 
-export type PlanTier = 'free' | 'pro';
-
 export interface PlanEntitlement {
   tier: PlanTier;
+  accountMode?: AccountMode;
+  orgType?: OrgType;
+  planTier?: PlanTier;
+  maxDrivers?: number;
+  driversUsed?: number;
   freeTripsUsed: number;
   freeTripsLimit: number;
   statusLabel: string;
+  isOrgOwner?: boolean;
   syncedAt: string;
 }
 
@@ -158,6 +183,15 @@ export interface FrameObservation {
 export type EyeStatus = 'open' | 'sluggish' | 'closed';
 export type HeadPoseLabel = 'forward' | 'left' | 'right' | 'up' | 'down';
 
+export type SensorStatus =
+  | 'ready'
+  | 'connecting'
+  | 'calibrating'
+  | 'active'
+  | 'paused'
+  | 'reconnecting'
+  | 'error';
+
 export interface InferenceSnapshot {
   isRunning: boolean;
   isPaused: boolean;
@@ -167,9 +201,10 @@ export interface InferenceSnapshot {
   mode: InferenceMode;
   targetFps: number;
   thermalThrottled: boolean;
-  sensorStatus: 'ready' | 'calibrating' | 'active' | 'paused' | 'error';
+  sensorStatus: SensorStatus;
   sensorError?: string;
-  safetyScore: number;
+  lastFrameAtMs: number | null;
+  safetyScore: number | null;
   safetyState: SafetyState;
   statusHeadline: string;
   statusDetail: string;

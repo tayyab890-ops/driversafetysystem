@@ -1,8 +1,8 @@
 """
-DriveGuard AI — Alert Management & Admin Triage Routes
+DriveGuard AI — Alert Management & Admin Triage Routes (Multi-Tenant Scoped)
 """
 from datetime import datetime, timezone
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
@@ -12,8 +12,19 @@ from backend.app.models.alert import SafetyAlert
 from backend.app.models.session import DrivingSession
 from backend.app.models.user import User
 from backend.app.schemas.alert import AlertAcknowledgeRequest
+from backend.app.services.email import send_critical_alert_email
 
 router = APIRouter(prefix="/alerts", tags=["Alerts"])
+
+
+def _can_access_alert(user: User, alert: SafetyAlert) -> bool:
+    if alert.driver_id == user.id:
+        return True
+    if user.role == "admin":
+        if user.organization_id and alert.organization_id:
+            return user.organization_id == alert.organization_id
+        return True
+    return False
 
 
 def _serialize_alert_full(alert: SafetyAlert, db: Session) -> dict:
@@ -62,10 +73,12 @@ def list_alerts(
     category: str = Query(None),
     severity: str = Query(None),
 ):
-    """List alerts — drivers see only their own, admins see all."""
+    """List alerts — drivers see only their own, admins see only their organization's."""
     query = db.query(SafetyAlert)
     if user.role == "driver":
         query = query.filter(SafetyAlert.driver_id == user.id)
+    elif user.organization_id:
+        query = query.filter(SafetyAlert.organization_id == user.organization_id)
     if category and category != "all":
         query = query.filter(SafetyAlert.category == category)
     if severity and severity != "all":
@@ -97,7 +110,7 @@ def get_alert_detail(
     )
     if not alert:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-    if alert.driver_id != user.id and user.role != "admin":
+    if not _can_access_alert(user, alert):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
     return _serialize_alert_full(alert, db)
@@ -118,7 +131,7 @@ def acknowledge_alert(
     )
     if not alert:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
-    if alert.driver_id != user.id and user.role != "admin":
+    if not _can_access_alert(user, alert):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
     now = datetime.now(timezone.utc)
@@ -144,11 +157,12 @@ def acknowledge_alert(
 @router.patch("/{alert_id}/escalate")
 def escalate_alert(
     alert_id: str,
+    background_tasks: BackgroundTasks,
     payload: AlertAcknowledgeRequest = Body(default_factory=AlertAcknowledgeRequest),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Admin incident escalation — preserves 'escalated' triage status and note."""
+    """Admin incident escalation — persists 'escalated' triage status, note, and emails notification."""
     alert = (
         db.query(SafetyAlert)
         .filter((SafetyAlert.id == alert_id) | (SafetyAlert.client_uuid == alert_id))
@@ -156,6 +170,8 @@ def escalate_alert(
     )
     if not alert:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found")
+    if not _can_access_alert(user, alert):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
     alert.acknowledged = True
     alert.admin_triage_status = "escalated"
@@ -166,6 +182,18 @@ def escalate_alert(
     db.refresh(alert)
 
     serialized = _serialize_alert_full(alert, db)
+    background_tasks.add_task(
+        send_critical_alert_email,
+        user.email,
+        user.name,
+        serialized["driverName"],
+        serialized["vehicle"],
+        f"ESCALATED: {alert.title}",
+        alert.severity,
+        f"{alert.description}" + (f" | Supervisor Note: {alert.triage_note}" if alert.triage_note else ""),
+        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    )
+
     return {
         **serialized,
         "alertId": alert.id,

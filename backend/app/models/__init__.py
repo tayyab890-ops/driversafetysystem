@@ -1,4 +1,5 @@
 """Register all SQLAlchemy ORM models so mapper relationships resolve regardless of import entry point."""
+from backend.app.models.organization import Organization
 from backend.app.models.user import User
 from backend.app.models.session import DrivingSession
 from backend.app.models.alert import SafetyAlert
@@ -12,8 +13,15 @@ from backend.app.models.mobile_extensions import (
     PlanEntitlement,
     BillingInvoice,
 )
+from backend.app.models.superadmin import (
+    SuperAdmin,
+    SuperAdminRefreshToken,
+    PlatformSettings,
+    AuditLog,
+)
 
 __all__ = [
+    "Organization",
     "User",
     "DrivingSession",
     "SafetyAlert",
@@ -25,4 +33,8 @@ __all__ = [
     "PasswordResetCode",
     "PlanEntitlement",
     "BillingInvoice",
+    "SuperAdmin",
+    "SuperAdminRefreshToken",
+    "PlatformSettings",
+    "AuditLog",
 ]

@@ -1,8 +1,9 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
@@ -21,29 +22,51 @@ export default function AdminAlertTriageScreen() {
   const [alert, setAlert] = useState<SafetyAlert | null>(null);
   const [driverPhone, setDriverPhone] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [savingAction, setSavingAction] = useState<'cleared' | 'escalated' | null>(null);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
-  useEffect(() => {
+  const loadAlert = useCallback(async () => {
     if (!id) return;
-    void fleet.listAlerts({ page: 1, limit: 100, triageStatus: 'all' }).then(async (res) => {
-      const found = res.items.find((a) => a.id === id) ?? null;
+    setLoading(true);
+    setError('');
+    try {
+      const found = await fleet.getAlertDetail(id);
       setAlert(found);
-      if (found?.triageNote) setNote(found.triageNote);
-      if (found) {
-        const detail = await fleet.getDriverDetail(found.driverId).catch(() => null);
-        setDriverPhone(detail?.phone);
-      }
-    });
+      if (found.triageNote) setNote(found.triageNote);
+      const detail = await fleet.getDriverDetail(found.driverId).catch(() => null);
+      setDriverPhone(detail?.phone);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load alert details.');
+    } finally {
+      setLoading(false);
+    }
   }, [id, fleet]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadAlert();
+    }, [loadAlert]),
+  );
 
   const handleTriage = async (status: 'cleared' | 'escalated') => {
     if (!alert) return;
-    setSaving(true);
+    setSavingAction(status);
+    setError('');
+    setSuccess('');
     try {
       const updated = await fleet.triageAlert(alert.id, status, note.trim() || undefined);
       setAlert(updated);
+      setSuccess(
+        status === 'escalated'
+          ? 'Alert escalated and email notification dispatched.'
+          : 'Alert marked safe and cleared.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update alert triage.');
     } finally {
-      setSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -53,7 +76,20 @@ export default function AdminAlertTriageScreen() {
         <ActionButton label="Close" variant="ghost" onPress={() => router.back()} />
       </View>
 
-      {!alert ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadAlert()} />
+      ) : null}
+
+      {success ? (
+        <ErrorBanner message={success} tone="success" onDismiss={() => setSuccess('')} />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading alert details...</Text>
+        </SurfaceCard>
+      ) : !alert ? (
         <SurfaceCard>
           <EmptyState
             icon="alert-circle-outline"
@@ -92,7 +128,11 @@ export default function AdminAlertTriageScreen() {
             <ActionButton
               label={`Call Driver (${driverPhone})`}
               variant="secondary"
-              onPress={() => void fleet.callDriver(driverPhone)}
+              onPress={() =>
+                void fleet.callDriver(driverPhone).catch((err) =>
+                  setError(err instanceof Error ? err.message : 'Unable to open phone dialer.'),
+                )
+              }
             />
           ) : null}
 
@@ -108,14 +148,16 @@ export default function AdminAlertTriageScreen() {
               <ActionButton
                 label="Mark Safe"
                 variant="safe"
-                loading={saving}
+                loading={savingAction === 'cleared'}
+                disabled={savingAction !== null}
                 onPress={() => void handleTriage('cleared')}
                 style={styles.flexBtn}
               />
               <ActionButton
                 label="Escalate"
                 variant="danger"
-                loading={saving}
+                loading={savingAction === 'escalated'}
+                disabled={savingAction !== null}
                 onPress={() => void handleTriage('escalated')}
                 style={styles.flexBtn}
               />
@@ -130,6 +172,12 @@ export default function AdminAlertTriageScreen() {
 const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   card: {
     gap: Spacing.md,

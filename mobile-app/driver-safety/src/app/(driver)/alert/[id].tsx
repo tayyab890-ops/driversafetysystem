@@ -1,8 +1,9 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
@@ -18,16 +19,30 @@ export default function DriverAlertDetailScreen() {
   const { palette } = useCalmTheme();
 
   const [alert, setAlert] = useState<SafetyAlert | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const loadAlert = useCallback(async () => {
     if (!id) return;
-    void syncQueue.listAlerts({ page: 1, limit: 100 }).then((res) => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await syncQueue.listAlerts({ page: 1, limit: 100 });
       const found = res.items.find((a) => a.id === id || a.clientUuid === id) ?? null;
       setAlert(found);
-    });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load alert details.');
+    } finally {
+      setLoading(false);
+    }
   }, [id, syncQueue]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadAlert();
+    }, [loadAlert]),
+  );
 
   const handleAcknowledge = async () => {
     if (!alert) return;
@@ -49,7 +64,16 @@ export default function DriverAlertDetailScreen() {
         <ActionButton label="Close" variant="ghost" onPress={() => router.back()} />
       </View>
 
-      {!alert ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadAlert()} />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator size="large" color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading alert...</Text>
+        </SurfaceCard>
+      ) : !alert ? (
         <SurfaceCard>
           <EmptyState
             icon="alert-circle-outline"
@@ -59,12 +83,6 @@ export default function DriverAlertDetailScreen() {
         </SurfaceCard>
       ) : (
         <>
-          {error ? (
-            <SurfaceCard style={{ backgroundColor: palette.statusCriticalBg, borderColor: palette.statusCritical }}>
-              <Text style={[styles.sub, { color: palette.statusCritical }]}>{error}</Text>
-            </SurfaceCard>
-          ) : null}
-
           <SurfaceCard style={styles.card}>
             <View style={styles.rowBetween}>
               <StatusBadge
@@ -122,6 +140,12 @@ const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
     justifyContent: 'flex-start',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.md,
   },
   card: {
     gap: Spacing.sm,

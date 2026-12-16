@@ -1,7 +1,8 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -22,10 +23,13 @@ export default function AdminLiveFleetScreen() {
   const [segment, setSegment] = useState<FleetSegment>('active');
   const [search, setSearch] = useState('');
   const [trips, setTrips] = useState<Trip[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
 
   const loadTrips = useCallback(async () => {
     setRefreshing(true);
+    setError('');
     try {
       const res = await fleet.listTrips({
         page: 1,
@@ -34,8 +38,11 @@ export default function AdminLiveFleetScreen() {
         search,
       });
       setTrips(res.items);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load fleet trips.');
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
   }, [fleet, segment, search]);
 
@@ -69,7 +76,16 @@ export default function AdminLiveFleetScreen() {
         placeholder="Driver name, vehicle, or Trip ID"
       />
 
-      {trips.length === 0 ? (
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadTrips()} />
+      ) : null}
+
+      {initialLoading && trips.length === 0 ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading trips...</Text>
+        </SurfaceCard>
+      ) : trips.length === 0 ? (
         <SurfaceCard>
           <EmptyState
             icon="car-outline"
@@ -121,6 +137,12 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.sm,
   },
   tripCard: {
     gap: Spacing.sm,

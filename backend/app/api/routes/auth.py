@@ -1,16 +1,22 @@
 """
 DriveGuard AI — Authentication & Compliance Routes
+SaaS Role Model:
+- Fleet Managers (Admins) sign up publicly via POST /api/auth/register-fleet (or /register)
+  which provisions their Organization + Admin account.
+- Drivers are enrolled exclusively by their Fleet Manager via POST /api/admin/drivers.
 """
 import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -28,6 +34,12 @@ from backend.app.models.mobile_extensions import (
     PasswordResetCode,
     PlanEntitlement,
 )
+from backend.app.models.organization import (
+    FLEET_FREE_MAX_DRIVERS,
+    PERSONAL_FREE_TRIP_LIMIT,
+    PERSONAL_MAX_DRIVERS,
+    Organization,
+)
 from backend.app.models.refresh_token import RefreshToken
 from backend.app.models.session import DrivingSession
 from backend.app.models.user import User
@@ -39,11 +51,13 @@ from backend.app.schemas.auth import (
     LoginRequest,
     OAuthLoginRequest,
     RefreshRequest,
+    RegisterPersonalRequest,
     RegisterRequest,
     ResetPasswordRequest,
     TokenResponse,
     UserResponse,
 )
+from backend.app.services.email import send_password_reset_email
 
 logger = logging.getLogger("DriveGuardAuth")
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -58,19 +72,79 @@ def _utc_aware(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def _serialize_user(user: User, db: Session) -> UserResponse:
+    org_name = None
+    org_type = None
+    plan_tier = None
+    max_drivers = None
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if org:
+            org_name = org.name
+            org_type = org.org_type
+            plan_tier = org.plan_tier
+            max_drivers = org.max_drivers
+    return UserResponse(
+        id=user.id,
+        name=user.name,
+        email=user.email,
+        role=user.role,
+        organization_id=user.organization_id,
+        organization_name=org_name,
+        org_type=org_type,
+        is_org_owner=bool(getattr(user, "is_org_owner", False)),
+        plan_tier=plan_tier,
+        max_drivers=max_drivers,
+        vehicle_id=user.vehicle_id,
+        phone=user.phone,
+        avatar=user.avatar,
+        is_active=user.is_active,
+        must_change_password=bool(getattr(user, "must_change_password", False)),
+    )
+
+
 def _ensure_entitlement(db: Session, user: User) -> None:
-    if db.query(PlanEntitlement).filter(PlanEntitlement.user_id == user.id).first() is None:
-        tier = "pro" if user.role == "admin" else "free"
-        label = "Fleet Pro Organization" if tier == "pro" else "Free Tier (0 of 10 trips used)"
-        db.add(
-            PlanEntitlement(
-                user_id=user.id,
-                tier=tier,
-                free_trips_used=0,
-                free_trips_limit=10,
-                status_label=label,
+    if db.query(PlanEntitlement).filter(PlanEntitlement.user_id == user.id).first() is not None:
+        return
+
+    org = None
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+
+    org_type = (org.org_type if org else "fleet") or "fleet"
+    plan_tier = (org.plan_tier if org else "free") or "free"
+
+    if org_type == "personal":
+        tier = plan_tier
+        if tier == "pro":
+            label = "Personal Pro (unlimited trips)"
+            trip_limit = 0  # 0 = unlimited for personal pro
+        else:
+            label = f"Personal Free (0 of {PERSONAL_FREE_TRIP_LIMIT} trips used)"
+            trip_limit = PERSONAL_FREE_TRIP_LIMIT
+    else:
+        # Fleet: inherit org tier for feature gates; trip quotas are not the seat model
+        tier = plan_tier
+        if user.role == "admin":
+            label = (
+                f"Fleet Pro ({org.max_drivers if org else FLEET_FREE_MAX_DRIVERS} driver seats)"
+                if tier == "pro"
+                else f"Fleet Free ({org.max_drivers if org else FLEET_FREE_MAX_DRIVERS} driver seats)"
             )
+            trip_limit = 0
+        else:
+            label = f"Fleet Driver ({tier.title()} org)"
+            trip_limit = 0
+
+    db.add(
+        PlanEntitlement(
+            user_id=user.id,
+            tier=tier,
+            free_trips_used=0,
+            free_trips_limit=trip_limit,
+            status_label=label,
         )
+    )
 
 
 def _issue_session_tokens(
@@ -83,7 +157,20 @@ def _issue_session_tokens(
     dev_id = (device_id or "default")[:128]
     plat = (platform or "web")[:20]
 
-    access_token = create_access_token({"sub": user.id, "role": user.role})
+    org_type = None
+    if user.organization_id:
+        _org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if _org:
+            org_type = _org.org_type
+    access_token = create_access_token(
+        {
+            "sub": user.id,
+            "role": user.role,
+            "org_id": user.organization_id,
+            "org_type": org_type,
+            "is_org_owner": bool(getattr(user, "is_org_owner", False)),
+        }
+    )
     raw_refresh, token_hash = create_refresh_token(user.id)
 
     # Multi-device safe: revoke only prior tokens for THIS device_id
@@ -110,7 +197,7 @@ def _issue_session_tokens(
     return TokenResponse(
         access_token=access_token,
         refresh_token=raw_refresh,
-        user=UserResponse.model_validate(user),
+        user=_serialize_user(user, db),
     )
 
 
@@ -132,22 +219,34 @@ def clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie(key=COOKIE_NAME, path=COOKIE_PATH)
 
 
+def _is_allowed_origin(value: str) -> bool:
+    if value in settings.CORS_ORIGINS:
+        return True
+    if settings.ENV != "production" and getattr(settings, "CORS_ORIGIN_REGEX", None):
+        return bool(re.match(settings.CORS_ORIGIN_REGEX, value))
+    return False
+
+
 def verify_csrf(request: Request) -> None:
     """CSRF verification for browser cookie requests (mobile clients without Origin/Referer pass)."""
     origin = request.headers.get("origin")
     referer = request.headers.get("referer")
-    allowed = set(settings.CORS_ORIGINS)
 
-    if origin and origin not in allowed:
+    if origin and not _is_allowed_origin(origin):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cross-origin request rejected (CSRF protection).",
         )
-    if not origin and referer and not any(referer.startswith(o) for o in allowed):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cross-origin request rejected (CSRF protection).",
-        )
+    if not origin and referer:
+        parsed = urlparse(referer)
+        referer_origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+        allowed_by_origin = bool(referer_origin and _is_allowed_origin(referer_origin))
+        allowed_by_prefix = any(referer.startswith(o) for o in settings.CORS_ORIGINS)
+        if not (allowed_by_origin or allowed_by_prefix):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin request rejected (CSRF protection).",
+            )
 
 
 def _decode_jwt_unverified_payload(token: str) -> Optional[dict]:
@@ -194,13 +293,61 @@ def _verify_apple_token(id_token: str) -> dict:
     raise HTTPException(status_code=401, detail="Invalid Apple identity token.")
 
 
+@router.post("/register-personal", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+def register_personal_driver(
+    payload: RegisterPersonalRequest, response: Response, db: Session = Depends(get_db)
+):
+    """
+    Register a Personal Driver account: solo org (org_type=personal) + owner driver.
+    No admin/fleet UI — separate from Fleet Manager accounts.
+    """
+    email = payload.email.strip().lower()
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email address already exists.",
+        )
+
+    org_name = f"{payload.name.strip()}'s Personal".strip()[:120]
+    org = Organization(
+        name=org_name,
+        org_type="personal",
+        plan_tier="free",
+        max_drivers=PERSONAL_MAX_DRIVERS,
+    )
+    db.add(org)
+    db.flush()
+
+    user = User(
+        organization_id=org.id,
+        name=payload.name.strip(),
+        email=email,
+        hashed_password=hash_password(payload.password),
+        role="driver",
+        phone=payload.phone.strip()[:32] if payload.phone else None,
+        vehicle_id=payload.vehicle_id.strip()[:100] if payload.vehicle_id else None,
+        is_active=True,
+        must_change_password=False,
+        is_org_owner=True,
+    )
+    db.add(user)
+    db.flush()
+
+    return _issue_session_tokens(db, response, user, payload.device_id, payload.platform)
+
+
+@router.post("/register-fleet", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)):
-    """Register a new driver account. Admin registration is blocked (seed only)."""
-    if payload.role == "admin":
+def register_fleet_admin(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)):
+    """
+    Register a new Fleet Manager (Admin) account and provision their SaaS Organization.
+    Public Driver self-registration is disabled — Drivers are enrolled by their Fleet Manager
+    or use POST /api/auth/register-personal for a solo Personal Driver account.
+    """
+    if payload.role == "driver":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Administrator accounts cannot be created through public registration.",
+            detail="Driver accounts cannot be created via public fleet sign-up. Use Personal Driver sign-up, or ask your Fleet Manager to enroll you.",
         )
 
     email = payload.email.strip().lower()
@@ -210,12 +357,26 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
             detail="An account with this email address already exists.",
         )
 
+    org_name = (payload.organization_name or f"{payload.name.strip()}'s Fleet").strip()[:120]
+    org = Organization(
+        name=org_name,
+        org_type="fleet",
+        plan_tier="free",
+        max_drivers=FLEET_FREE_MAX_DRIVERS,
+    )
+    db.add(org)
+    db.flush()
+
     user = User(
+        organization_id=org.id,
         name=payload.name.strip(),
         email=email,
         hashed_password=hash_password(payload.password),
-        role="driver",
-        vehicle_id=payload.vehicle_id.strip() if payload.vehicle_id else None,
+        role="admin",
+        phone=payload.phone.strip()[:32] if payload.phone else None,
+        is_active=True,
+        must_change_password=False,
+        is_org_owner=True,
     )
     db.add(user)
     db.flush()
@@ -225,8 +386,22 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
-    """Authenticate user. If 'role' is provided, validates it; if omitted (mobile), accepts DB role."""
+    """Authenticate Fleet Manager or Driver. Accepts DB role when 'role' is omitted."""
     email = payload.email.strip().lower()
+
+    # Hard block: platform superadmin credentials never authenticate via tenant login.
+    if payload.role == "superadmin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Use the Platform Control login at /superadmin/login.",
+        )
+    from backend.app.models.superadmin import SuperAdmin
+    if db.query(SuperAdmin).filter(SuperAdmin.email == email).first():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account must sign in through the Platform Control portal.",
+        )
+
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
@@ -256,38 +431,31 @@ def oauth_login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Sign in or register a Driver via Google or Apple OAuth."""
+    """Sign in an existing Fleet Manager or enrolled Driver via Google or Apple OAuth."""
     if provider not in ("google", "apple"):
         raise HTTPException(status_code=404, detail="Unsupported OAuth provider.")
 
     claims = _verify_google_token(payload.id_token) if provider == "google" else _verify_apple_token(payload.id_token)
     sub = str(claims.get("sub"))
-    claim_email = (claims.get("email") or payload.email or f"{provider}.{sub}@oauth.driveguard.local").strip().lower()
-    claim_name = (claims.get("name") or payload.name or "DriveGuard Driver").strip()
+    claim_email = (claims.get("email") or payload.email or "").strip().lower()
 
     user = (
         db.query(User)
         .filter(User.oauth_provider == provider, User.oauth_sub == sub)
         .first()
     )
-    if not user:
+    if not user and claim_email:
         user = db.query(User).filter(User.email == claim_email).first()
+
     if not user:
-        user = User(
-            name=claim_name[:100],
-            email=claim_email[:120],
-            hashed_password=hash_password(secrets.token_urlsafe(32)),
-            role="driver",
-            oauth_provider=provider,
-            oauth_sub=sub,
-            is_active=True,
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No account found for this email. Fleet Managers can sign up first; Drivers must be enrolled by their Fleet Manager.",
         )
-        db.add(user)
-        db.flush()
-    else:
-        if not user.oauth_provider:
-            user.oauth_provider = provider
-            user.oauth_sub = sub
+
+    if not user.oauth_provider:
+        user.oauth_provider = provider
+        user.oauth_sub = sub
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account has been deactivated.")
@@ -329,7 +497,20 @@ def refresh_access_token(
     dev_id = (payload.device_id if payload and payload.device_id else record.device_id) or "default"
     plat = (payload.platform if payload and payload.platform else record.platform) or "web"
 
-    access_token = create_access_token({"sub": user.id, "role": user.role})
+    org_type = None
+    if user.organization_id:
+        _org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if _org:
+            org_type = _org.org_type
+    access_token = create_access_token(
+        {
+            "sub": user.id,
+            "role": user.role,
+            "org_id": user.organization_id,
+            "org_type": org_type,
+            "is_org_owner": bool(getattr(user, "is_org_owner", False)),
+        }
+    )
     new_raw, new_hash = create_refresh_token(user.id)
     db.add(
         RefreshToken(
@@ -346,7 +527,7 @@ def refresh_access_token(
     return TokenResponse(
         access_token=access_token,
         refresh_token=new_raw,
-        user=UserResponse.model_validate(user),
+        user=_serialize_user(user, db),
     )
 
 
@@ -370,14 +551,18 @@ def logout(
 
 
 @router.get("/me", response_model=UserResponse)
-def get_me(user: User = Depends(get_current_user)):
+def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Return the current authenticated user's profile."""
-    return UserResponse.model_validate(user)
+    return _serialize_user(user, db)
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
-    """Issue a 6-digit password reset code (logged in dev when email provider is not configured)."""
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Issue a 6-digit password reset code and send it via SMTP (with safe log fallback)."""
     email = payload.email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if user:
@@ -391,6 +576,7 @@ def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db
             )
         )
         db.commit()
+        background_tasks.add_task(send_password_reset_email, email, raw_code)
         if settings.ENV != "production":
             logger.info(f"[DEV PASSWORD RESET] email={email} code={raw_code}")
     return {"message": "If an account matches that email, a 6-digit verification code has been sent."}
@@ -420,6 +606,7 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
         raise HTTPException(status_code=404, detail="Account not found.")
 
     user.hashed_password = hash_password(payload.new_password)
+    user.must_change_password = False
     record.used_at = datetime.now(timezone.utc)
     db.query(RefreshToken).filter(RefreshToken.user_id == user.id).update({"revoked": True})
     db.commit()
@@ -436,6 +623,7 @@ def change_password(
     if not verify_password(payload.current_password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Current password does not match.")
     user.hashed_password = hash_password(payload.new_password)
+    user.must_change_password = False
     db.commit()
     return {"message": "Password updated successfully."}
 
@@ -493,7 +681,7 @@ def export_personal_data(
     alerts = db.query(SafetyAlert).filter(SafetyAlert.driver_id == user.id).all()
     consents = db.query(ConsentRecord).filter(ConsentRecord.user_id == user.id).all()
     return {
-        "account": UserResponse.model_validate(user).model_dump(),
+        "account": _serialize_user(user, db).model_dump(),
         "trips": [
             {
                 "id": t.id,

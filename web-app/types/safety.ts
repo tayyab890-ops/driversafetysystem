@@ -14,6 +14,7 @@ export type SafetyState = 'normal' | 'caution' | 'warning' | 'critical';
 export type AlertCategory = 
   | 'drowsiness'
   | 'distraction'
+  | 'phone'
   | 'weapon'
   | 'face_absent'
   | 'camera_disconnected'
@@ -58,7 +59,19 @@ export interface DistractionMetrics {
   pitch: number;
   roll: number;
   confidence: number;
-  status: 'FOCUSED ON ROAD' | 'HEAD TURNED' | 'PHONE / DOWNWARD GAZE' | 'DISTRACTED' | string;
+  status: 'FOCUSED ON ROAD' | 'HEAD TURNED' | 'LOOKING DOWN' | 'DISTRACTED' | string;
+}
+
+export interface PhoneDetectionMetrics {
+  detected: boolean;
+  status: 'CLEAR' | 'PHONE_DETECTED' | 'ON_CALL' | 'TEXTING' | string;
+  confidence: number;
+  boundingBox?: { x: number; y: number; width: number; height: number } | null;
+  durationMs?: number;
+  combinedWithHeadDown?: boolean;
+  severity?: AlertSeverity;
+  available?: boolean;
+  modelInfo?: string | null;
 }
 
 export interface WeaponDetectionMetrics {
@@ -83,6 +96,7 @@ export interface MonitoringMetrics {
   boundingBox?: { x: number; y: number; width: number; height: number } | null;
   drowsiness: DrowsinessMetrics;
   distraction: DistractionMetrics;
+  phone?: PhoneDetectionMetrics;
   weapon: WeaponDetectionMetrics;
 }
 

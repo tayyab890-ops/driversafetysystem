@@ -13,6 +13,7 @@ import type {
   DriverPreferences,
   DriverSummary,
   DriverWeeklyReport,
+  EnrolledDriverResult,
   FleetAnalyticsData,
   FleetPolicyBounds,
   PaginatedResult,
@@ -59,10 +60,19 @@ export interface BackendTransport {
     deviceId: string,
     profileHint?: { email?: string; name?: string },
   ): Promise<AuthResponsePayload>;
-  registerDriver(input: {
+  registerFleetAdmin(input: {
+    name: string;
+    organizationName: string;
+    email: string;
+    password: string;
+    phone?: string;
+    deviceId: string;
+  }): Promise<AuthResponsePayload>;
+  registerPersonalDriver(input: {
     name: string;
     email: string;
     password: string;
+    phone?: string;
     vehicleId?: string;
     deviceId: string;
   }): Promise<AuthResponsePayload>;
@@ -101,6 +111,8 @@ export interface BackendTransport {
     accessToken: string,
     params: { page: number; limit: number; lifecycleState?: string; search?: string },
   ): Promise<PaginatedResult<Trip>>;
+  getAdminTripById(accessToken: string, tripId: string): Promise<Trip>;
+  getAdminAlertById(accessToken: string, alertId: string): Promise<SafetyAlert>;
   stopTrip(accessToken: string, tripId: string): Promise<Trip>;
   getAdminDrivers(
     accessToken: string,
@@ -109,8 +121,15 @@ export interface BackendTransport {
   getAdminDriverDetail(accessToken: string, driverId: string): Promise<DriverDetail>;
   enrollDriver(
     accessToken: string,
-    input: { name: string; email: string; phone?: string; vehicle?: string },
-  ): Promise<DriverSummary>;
+    input: {
+      name: string;
+      email: string;
+      password?: string;
+      phone?: string;
+      vehicle?: string;
+      sendEmail?: boolean;
+    },
+  ): Promise<EnrolledDriverResult>;
   toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }>;
   getAdminAlerts(
     accessToken: string,
@@ -149,6 +168,7 @@ export class FastApiTransportAdapter implements BackendTransport {
       method?: string;
       token?: string;
       body?: unknown;
+      timeoutMs?: number;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -158,11 +178,32 @@ export class FastApiTransportAdapter implements BackendTransport {
       headers.Authorization = `Bearer ${options.token}`;
     }
 
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+    const timeoutMs = options.timeoutMs ?? 12_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}${path}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new TransportHttpError(
+          0,
+          'Request timed out. Verify the backend server is running and reachable on your network.',
+        );
+      }
+      throw new TransportHttpError(
+        0,
+        'Cannot reach the DriveGuard server. Check your internet/Wi-Fi connection and backend URL.',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -178,15 +219,53 @@ export class FastApiTransportAdapter implements BackendTransport {
   }
 
   private mapAccount(raw: Record<string, unknown>): Account {
+    const orgTypeRaw = raw.org_type ?? raw.orgType;
+    const planTierRaw = raw.plan_tier ?? raw.planTier;
+    const maxDriversRaw = raw.max_drivers ?? raw.maxDrivers;
     return {
       id: String(raw.id),
       name: String(raw.name),
       email: String(raw.email),
       role: (raw.role === 'admin' ? 'admin' : 'driver') as AccountRole,
-      vehicleId: raw.vehicle_id ? String(raw.vehicle_id) : undefined,
+      organizationId: raw.organization_id ? String(raw.organization_id) : undefined,
+      organizationName: raw.organization_name ? String(raw.organization_name) : undefined,
+      orgType: orgTypeRaw === 'personal' || orgTypeRaw === 'fleet' ? orgTypeRaw : undefined,
+      isOrgOwner: Boolean(raw.is_org_owner ?? raw.isOrgOwner),
+      planTier: planTierRaw === 'pro' || planTierRaw === 'free' ? planTierRaw : undefined,
+      maxDrivers:
+        typeof maxDriversRaw === 'number'
+          ? maxDriversRaw
+          : maxDriversRaw != null
+            ? Number(maxDriversRaw)
+            : undefined,
+      mustChangePassword: Boolean(raw.must_change_password ?? raw.mustChangePassword),
+      vehicleId: raw.vehicle_id ? String(raw.vehicle_id) : raw.vehicleId ? String(raw.vehicleId) : undefined,
       phone: raw.phone ? String(raw.phone) : undefined,
       avatar: raw.avatar ? String(raw.avatar) : undefined,
-      isActive: raw.is_active !== false,
+      isActive: raw.is_active !== false && raw.isActive !== false,
+    };
+  }
+
+  private mapPlanEntitlement(raw: Record<string, unknown>): PlanEntitlement {
+    const accountMode = raw.accountMode === 'personal' || raw.accountMode === 'fleet'
+      ? raw.accountMode
+      : raw.orgType === 'personal'
+        ? 'personal'
+        : 'fleet';
+    const orgType = raw.orgType === 'personal' || raw.orgType === 'fleet' ? raw.orgType : undefined;
+    const tier = raw.tier === 'pro' || raw.planTier === 'pro' ? 'pro' : 'free';
+    return {
+      tier,
+      accountMode,
+      orgType,
+      planTier: raw.planTier === 'pro' || raw.planTier === 'free' ? raw.planTier : tier,
+      maxDrivers: typeof raw.maxDrivers === 'number' ? raw.maxDrivers : undefined,
+      driversUsed: typeof raw.driversUsed === 'number' ? raw.driversUsed : undefined,
+      freeTripsUsed: Number(raw.freeTripsUsed ?? 0),
+      freeTripsLimit: Number(raw.freeTripsLimit ?? 10),
+      statusLabel: String(raw.statusLabel ?? 'Plan status unavailable'),
+      isOrgOwner: Boolean(raw.isOrgOwner),
+      syncedAt: String(raw.syncedAt ?? new Date().toISOString()),
     };
   }
 
@@ -237,7 +316,12 @@ export class FastApiTransportAdapter implements BackendTransport {
   private mapAlert(raw: Record<string, unknown>): SafetyAlert {
     const rawCat = String(raw.category ?? 'drowsiness');
     const category: AlertCategory =
-      rawCat === 'distraction' || rawCat === 'face_absent' ? rawCat : 'drowsiness';
+      rawCat === 'distraction' ||
+      rawCat === 'face_absent' ||
+      rawCat === 'phone' ||
+      rawCat === 'weapon'
+        ? rawCat
+        : 'drowsiness';
     const rawSev = String(raw.severity ?? 'medium');
     const severity: AlertSeverity =
       rawSev === 'low' || rawSev === 'high' || rawSev === 'critical' ? rawSev : 'medium';
@@ -318,20 +402,49 @@ export class FastApiTransportAdapter implements BackendTransport {
     };
   }
 
-  async registerDriver(input: {
+  async registerFleetAdmin(input: {
+    name: string;
+    organizationName: string;
+    email: string;
+    password: string;
+    phone?: string;
+    deviceId: string;
+  }): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/register-fleet', {
+      method: 'POST',
+      body: {
+        name: input.name.trim(),
+        organization_name: input.organizationName.trim(),
+        email: input.email.trim().toLowerCase(),
+        password: input.password,
+        phone: input.phone?.trim() || undefined,
+        role: 'admin',
+        device_id: input.deviceId,
+        platform: 'mobile',
+      },
+    });
+    return {
+      accessToken: String(res.access_token),
+      refreshToken: String(res.refresh_token),
+      account: this.mapAccount(res.user as Record<string, unknown>),
+    };
+  }
+
+  async registerPersonalDriver(input: {
     name: string;
     email: string;
     password: string;
+    phone?: string;
     vehicleId?: string;
     deviceId: string;
   }): Promise<AuthResponsePayload> {
-    const res = await this.request<Record<string, unknown>>('/api/auth/register', {
+    const res = await this.request<Record<string, unknown>>('/api/auth/register-personal', {
       method: 'POST',
       body: {
         name: input.name.trim(),
         email: input.email.trim().toLowerCase(),
         password: input.password,
-        role: 'driver',
+        phone: input.phone?.trim() || undefined,
         vehicle_id: input.vehicleId?.trim() || undefined,
         device_id: input.deviceId,
         platform: 'mobile',
@@ -408,7 +521,10 @@ export class FastApiTransportAdapter implements BackendTransport {
   }
 
   async getPlanEntitlement(accessToken: string): Promise<PlanEntitlement> {
-    return this.request('/api/billing/status', { token: accessToken });
+    const raw = await this.request<Record<string, unknown>>('/api/billing/status', {
+      token: accessToken,
+    });
+    return this.mapPlanEntitlement(raw);
   }
 
   async getFleetPolicyBounds(): Promise<FleetPolicyBounds> {
@@ -584,6 +700,22 @@ export class FastApiTransportAdapter implements BackendTransport {
     };
   }
 
+  async getAdminTripById(accessToken: string, tripId: string): Promise<Trip> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/sessions/${encodeURIComponent(tripId)}`,
+      { token: accessToken },
+    );
+    return this.mapTrip(raw);
+  }
+
+  async getAdminAlertById(accessToken: string, alertId: string): Promise<SafetyAlert> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/alerts/${encodeURIComponent(alertId)}`,
+      { token: accessToken },
+    );
+    return this.mapAlert(raw);
+  }
+
   async stopTrip(accessToken: string, tripId: string): Promise<Trip> {
     const raw = await this.request<Record<string, unknown>>(`/api/sessions/${tripId}/stop`, {
       method: 'POST',
@@ -628,14 +760,40 @@ export class FastApiTransportAdapter implements BackendTransport {
 
   async enrollDriver(
     accessToken: string,
-    input: { name: string; email: string; phone?: string; vehicle?: string },
-  ): Promise<DriverSummary> {
-    const raw = await this.request<{ driver: DriverSummary }>('/api/admin/drivers', {
+    input: {
+      name: string;
+      email: string;
+      password?: string;
+      phone?: string;
+      vehicle?: string;
+      sendEmail?: boolean;
+    },
+  ): Promise<EnrolledDriverResult> {
+    const raw = await this.request<{
+      driver: DriverSummary;
+      temporaryPassword?: string;
+      emailSent?: boolean;
+      emailMode?: string;
+      emailStatus?: string;
+    }>('/api/admin/drivers', {
       method: 'POST',
       token: accessToken,
-      body: input,
+      body: {
+        name: input.name,
+        email: input.email,
+        password: input.password || undefined,
+        phone: input.phone || undefined,
+        vehicle: input.vehicle || undefined,
+        send_email: input.sendEmail !== false,
+      },
     });
-    return raw.driver;
+    return {
+      driver: raw.driver,
+      temporaryPassword: raw.temporaryPassword,
+      emailSent: raw.emailSent,
+      emailMode: raw.emailMode,
+      emailStatus: raw.emailStatus,
+    };
   }
 
   async toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }> {
@@ -794,6 +952,13 @@ export class InMemoryTransportAdapter implements BackendTransport {
       email: 'driver@driveguard.ai',
       password: 'Password123!',
       role: 'driver',
+      organizationId: 'ORG-DEFAULT01',
+      organizationName: 'DriveGuard Default Fleet',
+      orgType: 'fleet',
+      isOrgOwner: false,
+      planTier: 'pro',
+      maxDrivers: 25,
+      mustChangePassword: false,
       vehicleId: 'TRK-402',
       phone: '+1-555-0142',
       isActive: true,
@@ -805,6 +970,13 @@ export class InMemoryTransportAdapter implements BackendTransport {
       email: 'maya.lin@driveguard.ai',
       password: 'Password123!',
       role: 'driver',
+      organizationId: 'ORG-DEFAULT01',
+      organizationName: 'DriveGuard Default Fleet',
+      orgType: 'fleet',
+      isOrgOwner: false,
+      planTier: 'pro',
+      maxDrivers: 25,
+      mustChangePassword: false,
       vehicleId: 'VAN-118',
       phone: '+1-555-0198',
       isActive: true,
@@ -816,30 +988,55 @@ export class InMemoryTransportAdapter implements BackendTransport {
       email: 'admin@driveguard.ai',
       password: 'Password123!',
       role: 'admin',
+      organizationId: 'ORG-DEFAULT01',
+      organizationName: 'DriveGuard Default Fleet',
+      orgType: 'fleet',
+      isOrgOwner: true,
+      planTier: 'pro',
+      maxDrivers: 25,
+      mustChangePassword: false,
       phone: '+1-555-0100',
       isActive: true,
       memberSince: 'January 2026',
     });
 
     this.entitlements.set(driverId, {
-      tier: 'free',
-      freeTripsUsed: 2,
-      freeTripsLimit: 10,
-      statusLabel: 'Free Tier (2 of 10 trips used)',
+      tier: 'pro',
+      accountMode: 'fleet',
+      orgType: 'fleet',
+      planTier: 'pro',
+      maxDrivers: 25,
+      driversUsed: 2,
+      freeTripsUsed: 0,
+      freeTripsLimit: 0,
+      statusLabel: 'Fleet Driver (Pro org)',
+      isOrgOwner: false,
       syncedAt: new Date().toISOString(),
     });
     this.entitlements.set(driver2Id, {
       tier: 'pro',
+      accountMode: 'fleet',
+      orgType: 'fleet',
+      planTier: 'pro',
+      maxDrivers: 25,
+      driversUsed: 2,
       freeTripsUsed: 0,
-      freeTripsLimit: 10,
-      statusLabel: 'Fleet Pro Active',
+      freeTripsLimit: 0,
+      statusLabel: 'Fleet Driver (Pro org)',
+      isOrgOwner: false,
       syncedAt: new Date().toISOString(),
     });
     this.entitlements.set(adminId, {
       tier: 'pro',
+      accountMode: 'fleet',
+      orgType: 'fleet',
+      planTier: 'pro',
+      maxDrivers: 25,
+      driversUsed: 2,
       freeTripsUsed: 0,
-      freeTripsLimit: 10,
-      statusLabel: 'Fleet Pro Organization',
+      freeTripsLimit: 0,
+      statusLabel: 'Fleet Pro (25 driver seats)',
+      isOrgOwner: true,
       syncedAt: new Date().toISOString(),
     });
 
@@ -983,34 +1180,73 @@ export class InMemoryTransportAdapter implements BackendTransport {
   ): Promise<AuthResponsePayload> {
     if (!idToken) throw new TransportHttpError(400, 'Missing OAuth token.');
     const email = (profileHint?.email ?? `${provider}.user@driveguard.ai`).trim().toLowerCase();
-    let acc = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === email);
+    const acc = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === email);
     if (!acc) {
-      const id = this.nextId('USR');
-      acc = {
-        id,
-        name: profileHint?.name?.trim() || 'New Driver',
-        email,
-        password: `oauth-${provider}-${id}`,
-        role: 'driver',
-        isActive: true,
-        memberSince: 'December 2026',
-      };
-      this.accounts.set(id, acc);
-      this.entitlements.set(id, {
-        tier: 'free',
-        freeTripsUsed: 0,
-        freeTripsLimit: 10,
-        statusLabel: 'Free Tier (0 of 10 trips used)',
-        syncedAt: new Date().toISOString(),
-      });
+      throw new TransportHttpError(
+        403,
+        'No account found for this email. Fleet Managers can register an organization; Drivers must be created by their Fleet Manager.',
+      );
     }
     return this.issueTokens(acc, deviceId);
   }
 
-  async registerDriver(input: {
+  async registerFleetAdmin(input: {
+    name: string;
+    organizationName: string;
+    email: string;
+    password: string;
+    phone?: string;
+    deviceId: string;
+  }): Promise<AuthResponsePayload> {
+    const norm = input.email.trim().toLowerCase();
+    const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
+    if (exists) {
+      throw new TransportHttpError(409, 'An account with that email already exists.');
+    }
+    if (input.password.length < 8) {
+      throw new TransportHttpError(422, 'Password must be at least 8 characters.');
+    }
+    const id = this.nextId('USR');
+    const orgId = this.nextId('ORG');
+    const created: StoredAccount = {
+      id,
+      name: input.name.trim(),
+      email: norm,
+      password: input.password,
+      role: 'admin',
+      organizationId: orgId,
+      organizationName: input.organizationName.trim() || `${input.name.trim()}'s Fleet`,
+      orgType: 'fleet',
+      isOrgOwner: true,
+      planTier: 'free',
+      maxDrivers: 3,
+      mustChangePassword: false,
+      phone: input.phone?.trim() || undefined,
+      isActive: true,
+      memberSince: 'December 2026',
+    };
+    this.accounts.set(id, created);
+    this.entitlements.set(id, {
+      tier: 'free',
+      accountMode: 'fleet',
+      orgType: 'fleet',
+      planTier: 'free',
+      maxDrivers: 3,
+      driversUsed: 0,
+      freeTripsUsed: 0,
+      freeTripsLimit: 0,
+      statusLabel: 'Fleet Free (3 driver seats)',
+      isOrgOwner: true,
+      syncedAt: new Date().toISOString(),
+    });
+    return this.issueTokens(created, input.deviceId);
+  }
+
+  async registerPersonalDriver(input: {
     name: string;
     email: string;
     password: string;
+    phone?: string;
     vehicleId?: string;
     deviceId: string;
   }): Promise<AuthResponsePayload> {
@@ -1023,12 +1259,21 @@ export class InMemoryTransportAdapter implements BackendTransport {
       throw new TransportHttpError(422, 'Password must be at least 8 characters.');
     }
     const id = this.nextId('USR');
+    const orgId = this.nextId('ORG');
     const created: StoredAccount = {
       id,
       name: input.name.trim(),
       email: norm,
       password: input.password,
       role: 'driver',
+      organizationId: orgId,
+      organizationName: `${input.name.trim()}'s Personal`,
+      orgType: 'personal',
+      isOrgOwner: true,
+      planTier: 'free',
+      maxDrivers: 1,
+      mustChangePassword: false,
+      phone: input.phone?.trim() || undefined,
       vehicleId: input.vehicleId?.trim() || undefined,
       isActive: true,
       memberSince: 'December 2026',
@@ -1036,9 +1281,15 @@ export class InMemoryTransportAdapter implements BackendTransport {
     this.accounts.set(id, created);
     this.entitlements.set(id, {
       tier: 'free',
+      accountMode: 'personal',
+      orgType: 'personal',
+      planTier: 'free',
+      maxDrivers: 1,
+      driversUsed: 1,
       freeTripsUsed: 0,
       freeTripsLimit: 10,
-      statusLabel: 'Free Tier (0 of 10 trips used)',
+      statusLabel: 'Personal Free (0 of 10 trips used)',
+      isOrgOwner: true,
       syncedAt: new Date().toISOString(),
     });
     return this.issueTokens(created, input.deviceId);
@@ -1129,15 +1380,33 @@ export class InMemoryTransportAdapter implements BackendTransport {
 
   async getPlanEntitlement(accessToken: string): Promise<PlanEntitlement> {
     const acc = this.requireAccount(accessToken);
-    return (
-      this.entitlements.get(acc.id) ?? {
-        tier: 'free',
-        freeTripsUsed: 0,
-        freeTripsLimit: 10,
-        statusLabel: 'Free Tier (0 of 10 trips used)',
-        syncedAt: new Date().toISOString(),
-      }
-    );
+    const driversUsed = Array.from(this.accounts.values()).filter(
+      (a) => a.organizationId === acc.organizationId && a.role === 'driver' && a.isActive,
+    ).length;
+    const cached = this.entitlements.get(acc.id);
+    const orgType = cached?.orgType ?? acc.orgType ?? 'fleet';
+    const planTier = cached?.planTier ?? cached?.tier ?? acc.planTier ?? 'free';
+    const maxDrivers = cached?.maxDrivers ?? acc.maxDrivers ?? (orgType === 'personal' ? 1 : 3);
+    const accountMode =
+      cached?.accountMode ?? (orgType === 'personal' ? 'personal' : 'fleet');
+    return {
+      tier: cached?.tier ?? planTier,
+      accountMode,
+      orgType,
+      planTier,
+      maxDrivers,
+      driversUsed: cached?.driversUsed ?? driversUsed,
+      freeTripsUsed: cached?.freeTripsUsed ?? 0,
+      freeTripsLimit:
+        cached?.freeTripsLimit ?? (orgType === 'personal' && planTier === 'free' ? 10 : 0),
+      statusLabel:
+        cached?.statusLabel ??
+        (orgType === 'personal'
+          ? `Personal ${planTier === 'pro' ? 'Pro' : 'Free'}`
+          : `Fleet ${planTier === 'pro' ? 'Pro' : 'Free'} (${maxDrivers} driver seats)`),
+      isOrgOwner: cached?.isOrgOwner ?? Boolean(acc.isOrgOwner),
+      syncedAt: cached?.syncedAt ?? new Date().toISOString(),
+    };
   }
 
   async getFleetPolicyBounds(accessToken: string): Promise<FleetPolicyBounds> {
@@ -1364,6 +1633,20 @@ export class InMemoryTransportAdapter implements BackendTransport {
     return this.paginate(all, params.page, params.limit);
   }
 
+  async getAdminTripById(accessToken: string, tripId: string): Promise<Trip> {
+    this.requireAccount(accessToken, 'admin');
+    const trip = Array.from(this.trips.values()).find((t) => t.id === tripId || t.clientUuid === tripId);
+    if (!trip) throw new TransportHttpError(404, 'Trip not found.');
+    return { ...trip };
+  }
+
+  async getAdminAlertById(accessToken: string, alertId: string): Promise<SafetyAlert> {
+    this.requireAccount(accessToken, 'admin');
+    const alert = Array.from(this.alerts.values()).find((a) => a.id === alertId || a.clientUuid === alertId);
+    if (!alert) throw new TransportHttpError(404, 'Alert not found.');
+    return { ...alert };
+  }
+
   async stopTrip(accessToken: string, tripId: string): Promise<Trip> {
     this.requireAccount(accessToken);
     const trip = this.trips.get(tripId);
@@ -1439,26 +1722,83 @@ export class InMemoryTransportAdapter implements BackendTransport {
 
   async enrollDriver(
     accessToken: string,
-    input: { name: string; email: string; phone?: string; vehicle?: string },
-  ): Promise<DriverSummary> {
-    this.requireAccount(accessToken, 'admin');
+    input: {
+      name: string;
+      email: string;
+      password?: string;
+      phone?: string;
+      vehicle?: string;
+      sendEmail?: boolean;
+    },
+  ): Promise<EnrolledDriverResult> {
+    const admin = this.requireAccount(accessToken, 'admin');
+    if (admin.orgType === 'personal') {
+      throw new TransportHttpError(
+        403,
+        'Personal Driver accounts cannot enroll fleet drivers. Create a separate Fleet Manager account.',
+      );
+    }
+    const seatCap = admin.maxDrivers ?? 3;
+    const activeDrivers = Array.from(this.accounts.values()).filter(
+      (a) => a.organizationId === admin.organizationId && a.role === 'driver' && a.isActive,
+    ).length;
+    if (activeDrivers >= seatCap) {
+      throw new TransportHttpError(
+        402,
+        `Driver seat limit reached (${activeDrivers}/${seatCap}). Upgrade to Fleet Pro for more seats, or deactivate an existing driver.`,
+      );
+    }
     const norm = input.email.trim().toLowerCase();
     const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
     if (exists) throw new TransportHttpError(409, 'Email is already enrolled.');
     const id = this.nextId('USR');
+    const tempPassword = input.password?.trim() || `DG-${this.seq}-TMP!`;
     const created: StoredAccount = {
       id,
       name: input.name.trim(),
       email: norm,
-      password: 'TempPassword123!',
+      password: tempPassword,
       role: 'driver',
+      organizationId: admin.organizationId,
+      organizationName: admin.organizationName,
+      orgType: 'fleet',
+      isOrgOwner: false,
+      planTier: admin.planTier ?? 'free',
+      maxDrivers: admin.maxDrivers,
+      mustChangePassword: true,
       vehicleId: input.vehicle?.trim() || undefined,
       phone: input.phone?.trim() || undefined,
       isActive: true,
       memberSince: 'December 2026',
     };
     this.accounts.set(id, created);
-    return this.toDriverSummary(created);
+    this.entitlements.set(id, {
+      tier: admin.planTier ?? 'free',
+      accountMode: 'fleet',
+      orgType: 'fleet',
+      planTier: admin.planTier ?? 'free',
+      maxDrivers: admin.maxDrivers,
+      driversUsed: activeDrivers + 1,
+      freeTripsUsed: 0,
+      freeTripsLimit: 0,
+      statusLabel: `Fleet Driver (${(admin.planTier ?? 'free').toString()} org)`,
+      isOrgOwner: false,
+      syncedAt: new Date().toISOString(),
+    });
+    const adminEnt = this.entitlements.get(admin.id);
+    if (adminEnt) {
+      adminEnt.driversUsed = activeDrivers + 1;
+    }
+    return {
+      driver: this.toDriverSummary(created),
+      temporaryPassword: tempPassword,
+      emailSent: false,
+      emailMode: input.sendEmail === false ? 'skipped' : 'log_fallback',
+      emailStatus:
+        input.sendEmail === false
+          ? 'Email skipped by admin.'
+          : 'Simulated in-memory mode — share the temporary password directly.',
+    };
   }
 
   async toggleDriverStatus(accessToken: string, driverId: string): Promise<{ id: string; isActive: boolean }> {

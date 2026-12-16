@@ -126,7 +126,9 @@ export default function DriverMonitorPage() {
             const distStatus = data.distraction?.status;
 
             const isDrowsy = drowsyStatus === 'DROWSINESS DETECTED' || drowsyStatus === 'MICROSLEEP WARNING';
-            const isDistracted = distStatus === 'HEAD TURNED / OFF-ROAD' || distStatus === 'PHONE / DOWNWARD GAZE';
+            const isDistracted = distStatus === 'HEAD TURNED / OFF-ROAD' || distStatus === 'LOOKING DOWN';
+            const phoneStatus = data.phone?.status;
+            const isPhone = Boolean(data.phone?.detected);
 
             // 1. Drowsiness Continuous Alarm Handling
             if (isDrowsy) {
@@ -174,7 +176,7 @@ export default function DriverMonitorPage() {
                     category: 'distraction',
                     title: distStatus ?? 'HEAD TURNED / OFF-ROAD',
                     description: `Gaze departure detected (Pitch: ${data.distraction?.pitch?.toFixed(1)}°, Yaw: ${data.distraction?.yaw?.toFixed(1)}°). Safety rating: ${data.safetyScore}/100.`,
-                    severity: distStatus === 'PHONE / DOWNWARD GAZE' ? 'high' : 'medium',
+                    severity: distStatus === 'LOOKING DOWN' ? 'high' : 'medium',
                     acknowledged: false,
                     driverId: 'current-driver',
                     driverName: 'Commercial Driver',
@@ -194,8 +196,37 @@ export default function DriverMonitorPage() {
                 });
               }
             }
+
+            // 3. Phone object detection (YOLO — independent of head pose)
+            if (isPhone) {
+              audioAlerts.startContinuousAlert('distraction');
+              setActiveAlert((current) => {
+                if (!current || current.category === 'phone' || current.category === 'distraction') {
+                  return {
+                    id: 'phone-active',
+                    sessionId: sessionId || 'session-active',
+                    category: 'phone',
+                    title: String(phoneStatus || 'PHONE_DETECTED').replace(/_/g, ' '),
+                    description: `Phone object detected (${phoneStatus}). Confidence: ${((data.phone?.confidence || 0) * 100).toFixed(0)}%. Safety rating: ${data.safetyScore}/100.`,
+                    severity: phoneStatus === 'ON_CALL' || phoneStatus === 'TEXTING' ? 'high' : 'medium',
+                    acknowledged: false,
+                    driverId: 'current-driver',
+                    driverName: 'Commercial Driver',
+                    confidence: data.phone?.confidence || 0.9,
+                    timestamp: new Date().toISOString(),
+                  };
+                }
+                return current;
+              });
+            } else {
+              setActiveAlert((current) => {
+                if (current?.category === 'phone') return null;
+                return current;
+              });
+            }
           } else if (data.type === 'alert_cleared') {
-            audioAlerts.stopAlert(data.category);
+            const clearCategory = data.category === 'phone' ? 'distraction' : data.category;
+            audioAlerts.stopAlert(clearCategory);
             setActiveAlert((current) => {
               if (current?.category === data.category) {
                 return null;

@@ -150,6 +150,7 @@ export default function AdminAlertsPage() {
               <option value="all">All Incident Categories</option>
               <option value="drowsiness">Drowsiness / Fatigue</option>
               <option value="distraction">Distraction / Head Turn</option>
+              <option value="phone">Phone</option>
               <option value="weapon">Weapon Candidate</option>
               <option value="face_absent">Face Absent / Obscured</option>
             </select>

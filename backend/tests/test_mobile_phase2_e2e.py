@@ -1,11 +1,16 @@
 """
-DriveGuard AI — Phase 2 Mobile Backend E2E & Integration Suite (unittest)
-Covers all Phase 2 backend additions & fixes:
+DriveGuard AI — Phase 2 Mobile Backend E2E & SaaS Multi-Tenant Integration Suite (unittest)
+Covers:
 - Health DB latency probe & mobile config bounds
-- Auth lifecycle (register, unified login without role, multi-device refresh,
-  consent, data export, forgot/reset/change password, DELETE /account)
+- SaaS Fleet Manager (Admin) sign-up + Organization provisioning + blocking public driver signup
+- Personal Driver register-personal (solo org, driver role, no admin fleet list)
+- Fleet free seat cap enforcement on enroll
+- Admin-enrolled Driver account creation (temporary password, must_change_password, SMTP email status)
+- Strict multi-tenant isolation (Fleet Manager B cannot view or mutate Fleet Manager A's drivers/alerts)
+- Auth lifecycle (unified login without role, multi-device refresh, consent, data export,
+  forgot/reset/change password, DELETE /account)
 - Driver preferences clamping & profile persistence
-- Session /stop fix across warning/critical states & idempotent offline batch sync
+- Session /stop fix across warning/critical states & idempotent offline batch sync (including telemetry dedup)
 - Driver acknowledge vs Admin escalate/clear alert triage split
 - Store-compliant billing split (Web invoice -> payment proof -> Admin verify -> Pro)
 - Push token registration & unregistration
@@ -24,8 +29,8 @@ from fastapi.testclient import TestClient
 from backend.app.ai.drowsiness.detector import DrowsinessDetector
 from backend.app.database.connection import SessionLocal
 from backend.app.main import app
-from backend.app.models.alert import SafetyAlert
 from backend.app.models.mobile_extensions import PasswordResetCode
+from backend.app.models.organization import Organization
 from backend.app.models.session import DrivingSession
 from backend.app.models.user import User
 
@@ -34,54 +39,101 @@ class TestMobilePhase2E2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
-        cls.created_user_ids = []
 
     @classmethod
     def tearDownClass(cls):
         db = SessionLocal()
         try:
-            db.query(User).filter(User.email.like("phase2.drv.%@driveguard.ai")).delete(synchronize_session=False)
+            db.query(User).filter(User.email.like("phase2.%@driveguard.ai")).delete(synchronize_session=False)
+            db.query(Organization).filter(Organization.name.like("Phase2 Fleet%")).delete(synchronize_session=False)
+            db.query(Organization).filter(Organization.name.like("Phase2 Personal%")).delete(synchronize_session=False)
+            db.query(Organization).filter(Organization.name.like("%'s Personal")).delete(synchronize_session=False)
             db.commit()
         finally:
             db.close()
 
     def setUp(self):
         self.suffix = uuid.uuid4().hex[:10]
+        self.admin_email = f"phase2.adm.{self.suffix}@driveguard.ai"
         self.driver_email = f"phase2.drv.{self.suffix}@driveguard.ai"
+        self.personal_email = f"phase2.per.{self.suffix}@driveguard.ai"
         self.password = "Phase2Pass#2026"
-        self.admin_email = "ops.admin@driveguard.ai"
-        self.admin_password = os.getenv("TEST_ADMIN_PASSWORD", "FleetOpsAdmin2026!")
 
-    def _register_test_driver(self, device_id: str = "dev-ios-1"):
+    def _register_fleet_admin(self, suffix: str = None, device_id: str = "adm-dev-1"):
+        sfx = suffix or self.suffix
+        email = f"phase2.adm.{sfx}@driveguard.ai"
         res = self.client.post(
-            "/api/auth/register",
+            "/api/auth/register-fleet",
             json={
-                "name": f"Phase2 Driver {self.suffix}",
-                "email": self.driver_email.upper(),
+                "organization_name": f"Phase2 Fleet {sfx}",
+                "name": f"Fleet Manager {sfx}",
+                "email": email.upper(),
                 "password": self.password,
-                "role": "driver",
-                "vehicle_id": "TRK-900",
+                "role": "admin",
                 "device_id": device_id,
                 "platform": "ios",
             },
         )
         self.assertIn(res.status_code, (200, 201), res.text)
         body = res.json()
-        self.created_user_ids.append(body["user"]["id"])
+        self.assertEqual(body["user"]["role"], "admin")
+        self.assertEqual(body["user"]["org_type"], "fleet")
+        self.assertTrue(body["user"]["is_org_owner"])
+        self.assertEqual(body["user"]["plan_tier"], "free")
+        self.assertEqual(body["user"]["max_drivers"], 3)
         return body
 
-    def _login_admin(self):
+    def _register_personal_driver(self, suffix: str = None, device_id: str = "per-dev-1"):
+        sfx = suffix or self.suffix
+        email = f"phase2.per.{sfx}@driveguard.ai"
         res = self.client.post(
-            "/api/auth/login",
+            "/api/auth/register-personal",
             json={
-                "email": self.admin_email,
-                "password": self.admin_password,
-                "device_id": "admin-test-1",
-                "platform": "web",
+                "name": f"Phase2 Personal {sfx}",
+                "email": email.upper(),
+                "password": self.password,
+                "vehicle_id": "PERS-CAR-1",
+                "device_id": device_id,
+                "platform": "ios",
             },
         )
         self.assertIn(res.status_code, (200, 201), res.text)
-        return res.json()
+        body = res.json()
+        self.assertEqual(body["user"]["role"], "driver")
+        self.assertEqual(body["user"]["org_type"], "personal")
+        self.assertTrue(body["user"]["is_org_owner"])
+        self.assertEqual(body["user"]["plan_tier"], "free")
+        self.assertEqual(body["user"]["max_drivers"], 1)
+        return body
+
+    def _enroll_and_login_driver(self, admin_token: str, device_id: str = "dev-ios-1"):
+        enroll = self.client.post(
+            "/api/admin/drivers",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={
+                "name": f"Phase2 Driver {self.suffix}",
+                "email": self.driver_email.upper(),
+                "password": self.password,
+                "vehicle": "TRK-900",
+                "phone": "+1-555-0199",
+            },
+        )
+        self.assertEqual(enroll.status_code, 201, enroll.text)
+        enroll_body = enroll.json()
+        self.assertEqual(enroll_body["temporaryPassword"], self.password)
+        self.assertIn("emailSent", enroll_body)
+
+        login = self.client.post(
+            "/api/auth/login",
+            json={
+                "email": self.driver_email,
+                "password": self.password,
+                "device_id": device_id,
+                "platform": "ios",
+            },
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        return login.json()
 
     def test_01_health_and_mobile_config(self):
         h = self.client.get("/health")
@@ -98,13 +150,69 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(cb["fleetPolicyBounds"]["minDrowsyMs"], 700)
         self.assertEqual(cb["fleetPolicyBounds"]["maxDrowsyMs"], 1800)
 
-    def test_02_auth_multi_device_compliance_and_delete(self):
-        reg = self._register_test_driver(device_id="phone-a")
-        token_a = reg["access_token"]
-        refresh_a = reg["refresh_token"]
-        self.assertEqual(reg["user"]["email"], self.driver_email)
+    def test_02_saas_roles_tenant_isolation_and_auth_lifecycle(self):
+        # Public driver self-registration MUST be rejected (403)
+        blocked = self.client.post(
+            "/api/auth/register",
+            json={
+                "name": "Unauthorized Self Driver",
+                "email": f"phase2.blocked.{self.suffix}@driveguard.ai",
+                "password": self.password,
+                "role": "driver",
+            },
+        )
+        self.assertEqual(blocked.status_code, 403)
 
-        # Unified mobile login WITHOUT role + second device_id does not revoke phone-a
+        # Register Fleet Manager A + Fleet Manager B (separate SaaS orgs)
+        adm_a = self._register_fleet_admin(suffix=f"a{self.suffix}")
+        adm_b = self._register_fleet_admin(suffix=f"b{self.suffix}")
+        self.assertEqual(adm_a["user"]["role"], "admin")
+        self.assertNotEqual(adm_a["user"]["organization_id"], adm_b["user"]["organization_id"])
+
+        # Personal Driver signup is separate (driver UI only, never fleet admin list)
+        personal = self._register_personal_driver(suffix=f"p{self.suffix}")
+        self.assertEqual(personal["user"]["role"], "driver")
+        personal_billing = self.client.get(
+            "/api/billing/status",
+            headers={"Authorization": f"Bearer {personal['access_token']}"},
+        )
+        self.assertEqual(personal_billing.status_code, 200)
+        pb = personal_billing.json()
+        self.assertEqual(pb["accountMode"], "personal")
+        self.assertEqual(pb["orgType"], "personal")
+        self.assertEqual(pb["freeTripsLimit"], 10)
+        # Personal owner cannot call admin driver list
+        personal_admin = self.client.get(
+            "/api/admin/drivers",
+            headers={"Authorization": f"Bearer {personal['access_token']}"},
+        )
+        self.assertIn(personal_admin.status_code, (401, 403))
+
+        # Admin A enrolls Driver -> must_change_password=True
+        drv_a = self._enroll_and_login_driver(adm_a["access_token"], device_id="phone-a")
+        self.assertEqual(drv_a["user"]["email"], self.driver_email)
+        self.assertEqual(drv_a["user"]["organization_id"], adm_a["user"]["organization_id"])
+        self.assertTrue(drv_a["user"]["must_change_password"])
+        self.assertFalse(drv_a["user"]["is_org_owner"])
+        self.assertEqual(drv_a["user"]["org_type"], "fleet")
+
+        # Tenant isolation: Admin B MUST NOT see Admin A's driver
+        b_list = self.client.get(
+            "/api/admin/drivers",
+            headers={"Authorization": f"Bearer {adm_b['access_token']}"},
+        )
+        self.assertEqual(b_list.status_code, 200)
+        b_ids = [d["id"] for d in b_list.json()["drivers"]]
+        self.assertNotIn(drv_a["user"]["id"], b_ids)
+
+        b_detail = self.client.get(
+            f"/api/admin/drivers/{drv_a['user']['id']}",
+            headers={"Authorization": f"Bearer {adm_b['access_token']}"},
+        )
+        self.assertEqual(b_detail.status_code, 404)
+
+        # Multi-device login without role + concurrent refresh
+        refresh_a = drv_a["refresh_token"]
         login_b = self.client.post(
             "/api/auth/login",
             json={
@@ -117,32 +225,25 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(login_b.status_code, 200, login_b.text)
         token_b = login_b.json()["access_token"]
 
-        # Refresh on phone-a still works concurrently
         ref_a = self.client.post(
             "/api/auth/refresh",
             json={"refresh_token": refresh_a, "device_id": "phone-a", "platform": "ios"},
         )
         self.assertEqual(ref_a.status_code, 200, ref_a.text)
 
-        # Consent persistence
+        # Consent + data export
         c_res = self.client.post(
             "/api/auth/consent",
             headers={"Authorization": f"Bearer {token_b}"},
-            json={
-                "policyVersion": "2026.12",
-                "consentType": "biometric_camera",
-                "accepted": True,
-            },
+            json={"policyVersion": "2026.12", "consentType": "biometric_camera", "accepted": True},
         )
         self.assertEqual(c_res.status_code, 200, c_res.text)
 
-        # Data export
         exp = self.client.get("/api/auth/export-data", headers={"Authorization": f"Bearer {token_b}"})
         self.assertEqual(exp.status_code, 200, exp.text)
         self.assertEqual(exp.json()["account"]["email"], self.driver_email)
-        self.assertGreaterEqual(len(exp.json()["consents"]), 1)
 
-        # Forgot + Reset password
+        # Forgot + Reset password clears must_change_password
         fp = self.client.post("/api/auth/forgot-password", json={"email": self.driver_email})
         self.assertEqual(fp.status_code, 200)
         db = SessionLocal()
@@ -171,9 +272,10 @@ class TestMobilePhase2E2E(unittest.TestCase):
             json={"email": self.driver_email, "password": new_pw, "device_id": "phone-c"},
         )
         self.assertEqual(re_login.status_code, 200, re_login.text)
+        self.assertFalse(re_login.json()["user"]["must_change_password"])
         token_c = re_login.json()["access_token"]
 
-        # Change password
+        # Change password & Delete account
         cp = self.client.post(
             "/api/auth/change-password",
             headers={"Authorization": f"Bearer {token_c}"},
@@ -181,7 +283,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         self.assertEqual(cp.status_code, 200, cp.text)
 
-        # Delete account (GDPR / Apple 5.1.1(v))
         del_res = self.client.request(
             "DELETE",
             "/api/auth/account",
@@ -190,7 +291,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         self.assertEqual(del_res.status_code, 200, del_res.text)
 
-        # Verify user cannot login anymore
         post_del = self.client.post(
             "/api/auth/login",
             json={"email": self.driver_email, "password": self.password},
@@ -198,18 +298,18 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(post_del.status_code, 401)
 
     def test_03_preferences_clamping_profile_and_push_tokens(self):
-        reg = self._register_test_driver()
-        tok = reg["access_token"]
+        adm = self._register_fleet_admin()
+        drv = self._enroll_and_login_driver(adm["access_token"])
+        tok = drv["access_token"]
 
-        # Put out-of-bounds thresholds and confirm clamping to FleetPolicyBounds
         put_res = self.client.put(
             "/api/driver/preferences",
             headers={"Authorization": f"Bearer {tok}"},
             json={
                 "preset": "custom",
                 "thresholds": {
-                    "drowsyMs": 200,       # below 700 -> clamped to 700
-                    "microsleepMs": 9999,  # above 2600 -> clamped to 2600
+                    "drowsyMs": 200,
+                    "microsleepMs": 9999,
                     "distractionMs": 850,
                     "faceAbsentMs": 2500,
                     "earThreshold": 0.19,
@@ -217,7 +317,7 @@ class TestMobilePhase2E2E(unittest.TestCase):
                     "pitchDownDegrees": -18,
                 },
                 "voicePromptsEnabled": True,
-                "chimeVolume": 1.5,        # clamped to 1.0
+                "chimeVolume": 1.5,
                 "hapticsEnabled": False,
                 "autoNightMode": True,
                 "optInMileage": True,
@@ -230,7 +330,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(saved["chimeVolume"], 1.0)
         self.assertTrue(saved["optInMileage"])
 
-        # Patch profile with phone & vehicle
         prof = self.client.patch(
             "/api/driver/profile",
             headers={"Authorization": f"Bearer {tok}"},
@@ -240,7 +339,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(prof.json()["phone"], "+1-555-7777")
         self.assertEqual(prof.json()["vehicle_id"], "TRK-777")
 
-        # Push token register & unregister
         push_tok = f"ExponentPushToken[{self.suffix}]"
         p_reg = self.client.post(
             "/api/devices/push-token",
@@ -256,20 +354,12 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         self.assertEqual(p_del.status_code, 200)
 
-        self.client.request(
-            "DELETE",
-            "/api/auth/account",
-            headers={"Authorization": f"Bearer {tok}"},
-            json={},
-        )
-
     def test_04_stop_warning_trip_batch_sync_idempotency_and_triage(self):
-        reg = self._register_test_driver()
-        drv_tok = reg["access_token"]
-        drv_id = reg["user"]["id"]
-        adm_tok = self._login_admin()["access_token"]
+        adm = self._register_fleet_admin()
+        adm_tok = adm["access_token"]
+        drv = self._enroll_and_login_driver(adm_tok)
+        drv_tok = drv["access_token"]
 
-        # Start session & simulate warning state -> /stop MUST succeed (P0 fix)
         st = self.client.post(
             "/api/sessions/start",
             headers={"Authorization": f"Bearer {drv_tok}"},
@@ -287,6 +377,14 @@ class TestMobilePhase2E2E(unittest.TestCase):
         finally:
             db.close()
 
+        # Active sessions filter MUST include warning/critical live trips
+        act = self.client.get(
+            "/api/admin/sessions?status=active",
+            headers={"Authorization": f"Bearer {adm_tok}"},
+        )
+        self.assertEqual(act.status_code, 200)
+        self.assertIn(sid, [s["id"] for s in act.json()["sessions"]])
+
         stop_res = self.client.post(
             f"/api/sessions/{sid}/stop",
             headers={"Authorization": f"Bearer {drv_tok}"},
@@ -294,16 +392,17 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(stop_res.status_code, 200, stop_res.text)
         self.assertEqual(stop_res.json()["lifecycleState"], "completed")
 
-        # Offline idempotent batch sync (ADR-0002)
+        # Offline idempotent batch sync
         trip_uuid = f"trip-offline-{self.suffix}"
         alert_uuid = f"alert-offline-{self.suffix}"
+        ts_now = datetime.now(timezone.utc).isoformat()
         batch_payload = {
             "trip": {
                 "id": trip_uuid,
                 "clientUuid": trip_uuid,
                 "vehicle": "TRK-OFFLINE-1",
-                "startTime": datetime.now(timezone.utc).isoformat(),
-                "endTime": datetime.now(timezone.utc).isoformat(),
+                "startTime": ts_now,
+                "endTime": ts_now,
                 "durationMinutes": 12,
                 "lifecycleState": "completed",
                 "safetyState": "warning",
@@ -312,7 +411,7 @@ class TestMobilePhase2E2E(unittest.TestCase):
             },
             "telemetry": [
                 {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": ts_now,
                     "safetyScore": 74,
                     "ear": 0.16,
                     "yaw": 12.0,
@@ -329,7 +428,7 @@ class TestMobilePhase2E2E(unittest.TestCase):
                     "description": "Offline edge drowsiness event",
                     "severity": "high",
                     "confidence": 0.94,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": ts_now,
                     "metadata": {"ear": 0.16},
                 }
             ],
@@ -347,7 +446,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         self.assertEqual(b2.status_code, 200, b2.text)
 
-        # Free trips used incremented only once despite duplicate batch
         bill = self.client.get("/api/billing/status", headers={"Authorization": f"Bearer {drv_tok}"})
         self.assertEqual(bill.status_code, 200)
         self.assertEqual(bill.json()["freeTripsUsed"], 1)
@@ -381,22 +479,25 @@ class TestMobilePhase2E2E(unittest.TestCase):
         self.assertEqual(adm_clr.status_code, 200, adm_clr.text)
         self.assertEqual(adm_clr.json()["adminTriageStatus"], "cleared")
 
-        # Cleanup
-        self.client.request(
-            "DELETE",
-            "/api/auth/account",
-            headers={"Authorization": f"Bearer {drv_tok}"},
-            json={},
-        )
-
     def test_05_web_invoice_verify_unlocks_mobile_pro_entitlement(self):
-        reg = self._register_test_driver()
-        drv_tok = reg["access_token"]
-        adm_tok = self._login_admin()["access_token"]
+        adm = self._register_fleet_admin()
+        adm_tok = adm["access_token"]
+        drv = self._enroll_and_login_driver(adm_tok)
+        drv_tok = drv["access_token"]
 
         ent_before = self.client.get("/api/billing/status", headers={"Authorization": f"Bearer {drv_tok}"})
         self.assertEqual(ent_before.status_code, 200)
-        self.assertEqual(ent_before.json()["tier"], "free")
+        before = ent_before.json()
+        self.assertEqual(before["tier"], "free")
+        self.assertEqual(before["accountMode"], "fleet")
+        self.assertEqual(before["maxDrivers"], 3)
+
+        adm_billing = self.client.get("/api/billing/status", headers={"Authorization": f"Bearer {adm_tok}"})
+        self.assertEqual(adm_billing.status_code, 200)
+        ab = adm_billing.json()
+        self.assertEqual(ab["accountMode"], "fleet")
+        self.assertEqual(ab["driversUsed"], 1)
+        self.assertEqual(ab["maxDrivers"], 3)
 
         inv_res = self.client.post(
             "/api/billing/invoices",
@@ -405,7 +506,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         self.assertEqual(inv_res.status_code, 201, inv_res.text)
         inv_id = inv_res.json()["id"]
-        self.assertEqual(inv_res.json()["status"], "draft")
 
         proof_res = self.client.post(
             f"/api/billing/invoices/{inv_id}/proof",
@@ -425,19 +525,59 @@ class TestMobilePhase2E2E(unittest.TestCase):
 
         ent_after = self.client.get("/api/billing/status", headers={"Authorization": f"Bearer {drv_tok}"})
         self.assertEqual(ent_after.status_code, 200)
-        self.assertEqual(ent_after.json()["tier"], "pro")
+        after = ent_after.json()
+        self.assertEqual(after["tier"], "pro")
+        self.assertEqual(after["maxDrivers"], 25)
 
-        self.client.request(
-            "DELETE",
-            "/api/auth/account",
-            headers={"Authorization": f"Bearer {drv_tok}"},
-            json={},
+        adm_after = self.client.get("/api/billing/status", headers={"Authorization": f"Bearer {adm_tok}"})
+        self.assertEqual(adm_after.json()["maxDrivers"], 25)
+        self.assertEqual(adm_after.json()["planTier"], "pro")
+
+    def test_05b_fleet_seat_limit_blocks_fourth_driver(self):
+        """Fleet free max_drivers=3: fourth enroll returns 402."""
+        adm = self._register_fleet_admin(suffix=f"seat{self.suffix}")
+        adm_tok = adm["access_token"]
+
+        for i in range(3):
+            res = self.client.post(
+                "/api/admin/drivers",
+                headers={"Authorization": f"Bearer {adm_tok}"},
+                json={
+                    "name": f"Seat Driver {i}",
+                    "email": f"phase2.seat{i}.{self.suffix}@driveguard.ai",
+                    "password": self.password,
+                    "vehicle": f"SEAT-{i}",
+                    "send_email": False,
+                },
+            )
+            self.assertEqual(res.status_code, 201, res.text)
+
+        blocked = self.client.post(
+            "/api/admin/drivers",
+            headers={"Authorization": f"Bearer {adm_tok}"},
+            json={
+                "name": "Seat Driver Over",
+                "email": f"phase2.seatover.{self.suffix}@driveguard.ai",
+                "password": self.password,
+                "vehicle": "SEAT-X",
+                "send_email": False,
+            },
         )
+        self.assertEqual(blocked.status_code, 402, blocked.text)
+        self.assertIn("seat", blocked.json()["detail"].lower())
+
+        billing = self.client.get(
+            "/api/billing/status",
+            headers={"Authorization": f"Bearer {adm_tok}"},
+        )
+        self.assertEqual(billing.json()["driversUsed"], 3)
+        self.assertEqual(billing.json()["maxDrivers"], 3)
 
     def test_06_websocket_auth_guards_corrupt_frames_and_ms_escalation(self):
-        reg = self._register_test_driver()
-        drv_tok = reg["access_token"]
-        drv_id = reg["user"]["id"]
+        adm = self._register_fleet_admin()
+        drv = self._enroll_and_login_driver(adm["access_token"])
+        drv_tok = drv["access_token"]
+        drv_id = drv["user"]["id"]
 
         st = self.client.post(
             "/api/sessions/start",
@@ -446,7 +586,6 @@ class TestMobilePhase2E2E(unittest.TestCase):
         )
         sid = st.json()["sessionId"]
 
-        # Unauthenticated WebSockets must fail handshake
         with self.assertRaises(Exception):
             with self.client.websocket_connect(f"/ws/monitor/{sid}"):
                 pass
@@ -456,13 +595,10 @@ class TestMobilePhase2E2E(unittest.TestCase):
         with self.assertRaises(Exception):
             with self.client.websocket_connect("/ws/dashboard/admin"):
                 pass
-
-        # Driver JWT must be rejected on Admin WS
         with self.assertRaises(Exception):
             with self.client.websocket_connect(f"/ws/dashboard/admin?token={drv_tok}"):
                 pass
 
-        # Authenticated monitor WS succeeds, answers ping, and surfaces invalid frame error honestly
         with self.client.websocket_connect(f"/ws/monitor/{sid}?token={drv_tok}") as ws:
             ws.send_json({"command": "ping"})
             self.assertEqual(ws.receive_json().get("type"), "pong")
@@ -474,27 +610,19 @@ class TestMobilePhase2E2E(unittest.TestCase):
             self.assertEqual(metrics.get("error"), "invalid_frame_bytes")
             self.assertFalse(metrics.get("faceDetected"))
 
-        # DrowsinessDetector millisecond threshold & independent microsleep escalation
         det = DrowsinessDetector()
         for t in range(15):
             det.evaluate(0.29, 0.18, now_ms=float(t * 100))
         _, drowsy1, sev1, new1 = det.evaluate(0.11, 0.18, now_ms=2000.0)
         self.assertFalse(drowsy1)
-        _, drowsy2, sev2, new2 = det.evaluate(0.11, 0.18, now_ms=3150.0)  # elapsed 1150ms across 2 frames!
+        _, drowsy2, sev2, new2 = det.evaluate(0.11, 0.18, now_ms=3150.0)
         self.assertTrue(drowsy2)
         self.assertEqual(sev2, "high")
         self.assertTrue(new2)
-        _, ms3, sev3, new3 = det.evaluate(0.11, 0.18, now_ms=3850.0)  # elapsed 1850ms -> critical escalation!
+        _, ms3, sev3, new3 = det.evaluate(0.11, 0.18, now_ms=3850.0)
         self.assertTrue(ms3)
         self.assertEqual(sev3, "critical")
         self.assertTrue(new3)
-
-        self.client.request(
-            "DELETE",
-            "/api/auth/account",
-            headers={"Authorization": f"Bearer {drv_tok}"},
-            json={},
-        )
 
 
 if __name__ == "__main__":

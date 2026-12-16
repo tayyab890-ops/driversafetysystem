@@ -152,6 +152,27 @@ export function WebcamPreview({
       );
     }
 
+    // Draw Phone Object Bounding Box if detected
+    if (metrics.phone?.detected && metrics.phone.boundingBox) {
+      const bx = metrics.phone.boundingBox;
+      ctx.strokeStyle = '#F3BD72';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 3]);
+      ctx.strokeRect(bx.x, bx.y, bx.width, bx.height);
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = 'rgba(243, 189, 114, 0.18)';
+      ctx.fillRect(bx.x, bx.y, bx.width, bx.height);
+
+      ctx.fillStyle = '#F3BD72';
+      ctx.font = 'bold 11px monospace';
+      ctx.fillText(
+        `${String(metrics.phone.status || 'PHONE').replace(/_/g, ' ')} [${((metrics.phone.confidence || 0) * 100).toFixed(0)}%]`,
+        bx.x + 4,
+        Math.max(16, bx.y - 6)
+      );
+    }
+
     // Draw Threat Candidate Bounding Box if detected
     if (metrics.weapon && metrics.weapon.detected) {
       const bx = (metrics.weapon as any).boundingBox || { x: w * 0.65, y: h * 0.45, width: 140, height: 120 };

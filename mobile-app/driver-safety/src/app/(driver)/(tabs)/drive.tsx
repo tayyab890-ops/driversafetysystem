@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { HoldToConfirmButton } from '../../../components/ui/HoldToConfirmButton';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -64,14 +65,22 @@ export default function DriveModeScreen() {
   const [pipExpanded, setPipExpanded] = useState(true);
   const [audioOnlyDim, setAudioOnlyDim] = useState(false);
   const [showParkedTelemetry, setShowParkedTelemetry] = useState(false);
-  const [quotaError, setQuotaError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [isOffline, setIsOffline] = useState(false);
 
+  const [startingDrive, setStartingDrive] = useState(false);
+  const [pausingDrive, setPausingDrive] = useState(false);
+  const [endingDrive, setEndingDrive] = useState(false);
+  const [retryingConn, setRetryingConn] = useState(false);
+  const [testingChime, setTestingChime] = useState(false);
+
   const activeTripRef = useRef<Trip | null>(null);
+  const remoteSessionIdRef = useRef<string | undefined>(undefined);
   const snapshotRef = useRef<InferenceSnapshot>(snapshot);
   const mileageDeltaRef = useRef(0);
   const lastTelemetrySaveRef = useRef(0);
   const lastServerCaptureRef = useRef(0);
+  const consecutiveCaptureErrorsRef = useRef(0);
   const cameraRef = useRef<CameraView | null>(null);
   const captureInFlightRef = useRef(false);
 
@@ -80,10 +89,24 @@ export default function DriveModeScreen() {
     snapshotRef.current = snapshot;
   }, [activeTrip, snapshot]);
 
-  // Load camera permission & persisted preferences
+  // Real network reachability subscription + initial permissions & preferences
   useEffect(() => {
-    void platform.getCameraPermission().then(setCameraPerm);
-    void platform.isOnline().then((online) => setIsOffline(!online));
+    void platform.getCameraPermission().then(setCameraPerm).catch(() => {});
+    void platform.isOnline().then((online) => setIsOffline(!online)).catch(() => setIsOffline(true));
+
+    const unsubNet = platform.subscribeNetworkState((online) => {
+      setIsOffline(!online);
+      if (phase === 'driving') {
+        if (!online && snapshotRef.current.mode === 'server') {
+          inference.reportExternalError(
+            'Internet connection lost. Live server AI monitoring is paused until network returns.',
+          );
+        } else if (online && snapshotRef.current.mode === 'server' && snapshotRef.current.sensorStatus === 'error') {
+          void inference.reconnectSource({ sessionId: remoteSessionIdRef.current }).catch(() => {});
+        }
+      }
+    });
+
     void auth
       .authenticatedCall((tok) => transport.getDriverPreferences(tok))
       .then((loaded) => {
@@ -96,7 +119,11 @@ export default function DriveModeScreen() {
         });
       })
       .catch(() => {});
-  }, [auth, transport, platform, audio]);
+
+    return () => {
+      unsubNet();
+    };
+  }, [auth, transport, platform, audio, inference, phase]);
 
   // Manage OLED theme + Wake Lock + AppState foreground-only camera pause
   useEffect(() => {
@@ -145,16 +172,21 @@ export default function DriveModeScreen() {
     });
   }, [phase, snapshot.isPaused, optInMileage, platform]);
 
-  // Camera capture & telemetry persistence while Drive Mode is active
+  // Camera capture, stale-frame watchdog & verified telemetry persistence
   useEffect(() => {
     if (phase !== 'driving' || snapshot.isPaused) return;
 
     const timer = setInterval(() => {
       const now = Date.now();
+
+      // Watchdog: flag frozen or silent server/camera stream instead of showing stale green score
+      inference.checkStaleFrame(now, 6000);
+
       if (snapshotRef.current.mode === 'server') {
         if (
           cameraRef.current &&
           !captureInFlightRef.current &&
+          snapshotRef.current.sensorStatus !== 'error' &&
           now - lastServerCaptureRef.current >= 330
         ) {
           lastServerCaptureRef.current = now;
@@ -162,33 +194,35 @@ export default function DriveModeScreen() {
           void cameraRef.current
             .takePictureAsync({ base64: true, quality: 0.35, skipProcessing: true })
             .then((photo) => {
+              consecutiveCaptureErrorsRef.current = 0;
               if (photo?.base64) {
                 inference.pushEncodedFrame(photo.base64);
               }
             })
-            .catch(() => {})
+            .catch((err) => {
+              consecutiveCaptureErrorsRef.current += 1;
+              if (consecutiveCaptureErrorsRef.current >= 3) {
+                const msg = err instanceof Error ? err.message : 'Camera capture failed.';
+                inference.reportExternalError(`Camera frame capture error: ${msg}`);
+              }
+            })
             .finally(() => {
               captureInFlightRef.current = false;
             });
         }
-      } else {
-        inference.ingestFrame({
-          timestampMs: now,
-          faceDetected: true,
-          faceConfidence: 0.96,
-          ear: 0.275,
-          mar: 0.17,
-          yaw: 0,
-          pitch: 0,
-          roll: 0,
-        });
       }
 
-      if (activeTripRef.current && now - lastTelemetrySaveRef.current >= 1000) {
+      // Only persist telemetry when a real verified safety score exists (never log fake scores on error)
+      const snap = snapshotRef.current;
+      if (
+        activeTripRef.current &&
+        snap.sensorStatus === 'active' &&
+        snap.safetyScore !== null &&
+        now - lastTelemetrySaveRef.current >= 1000
+      ) {
         lastTelemetrySaveRef.current = now;
         const delta = mileageDeltaRef.current;
         mileageDeltaRef.current = 0;
-        const snap = snapshotRef.current;
         void syncQueue.recordTelemetry(
           activeTripRef.current.clientUuid,
           {
@@ -209,87 +243,204 @@ export default function DriveModeScreen() {
   }, [phase, snapshot.isPaused, inference, syncQueue]);
 
   const handleToggleMileage = async () => {
-    if (!optInMileage) {
-      const perm = await platform.requestLocationPermission();
-      if (perm !== 'granted') {
-        setQuotaError('Location permission is optional and was not granted. Mileage stays disabled.');
-        return;
+    setActionError('');
+    try {
+      if (!optInMileage) {
+        const perm = await platform.requestLocationPermission();
+        if (perm !== 'granted') {
+          setActionError('Location permission is optional and was not granted. Mileage stays disabled.');
+          return;
+        }
       }
+      setOptInMileage((v) => !v);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update location permission.');
     }
-    setOptInMileage((v) => !v);
+  };
+
+  const handleTestChime = async () => {
+    setActionError('');
+    setTestingChime(true);
+    try {
+      await audio.testChime();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to play test alert chime.');
+    } finally {
+      setTestingChime(false);
+    }
   };
 
   const handleStartDrive = async () => {
-    setQuotaError('');
-    const perm = cameraPerm === 'granted' ? 'granted' : await platform.requestCameraPermission();
-    setCameraPerm(perm);
-    if (perm !== 'granted') {
-      setQuotaError('Camera permission is required to start Drive Mode.');
-      return;
-    }
+    setActionError('');
+    setStartingDrive(true);
+    try {
+      const perm = cameraPerm === 'granted' ? 'granted' : await platform.requestCameraPermission();
+      setCameraPerm(perm);
+      if (perm !== 'granted') {
+        setActionError('Camera permission is required to start Drive Mode.');
+        return;
+      }
 
-    const eligibility = await entitlement.canStartTrip();
-    if (!eligibility.allowed) {
-      setQuotaError(eligibility.reason ?? 'Free tier trip allowance reached.');
-      return;
-    }
+      const eligibility = await entitlement.canStartTrip();
+      if (!eligibility.allowed) {
+        setActionError(eligibility.reason ?? 'Free tier trip allowance reached.');
+        return;
+      }
 
-    const bounds = await auth
-      .authenticatedCall((tok) => transport.getFleetPolicyBounds(tok))
-      .catch(() => DEFAULT_FLEET_POLICY_BOUNDS);
+      const online = await platform.isOnline();
+      setIsOffline(!online);
 
-    const trip = await syncQueue.startTrip({ vehicle: vehicleInput });
-    setActiveTrip(trip);
-    setElapsedSec(0);
-    setAudioOnlyDim(false);
-    setShowParkedTelemetry(false);
+      const bounds = online
+        ? await auth
+            .authenticatedCall((tok) => transport.getFleetPolicyBounds(tok))
+            .catch(() => DEFAULT_FLEET_POLICY_BOUNDS)
+        : DEFAULT_FLEET_POLICY_BOUNDS;
 
-    await inference.start(bounds, { ...prefs, optInMileage }, {
-      onSnapshot: setSnapshot,
-      onAlert: (ev) => {
-        void audio.trigger({ category: ev.category, severity: ev.severity });
-        if (activeTripRef.current) {
-          void syncQueue.recordAlert(activeTripRef.current.clientUuid, {
-            category: ev.category,
-            title: ev.title,
-            description: ev.description,
-            severity: ev.severity,
-            confidence: ev.confidence,
-            metadata: ev.metadata,
-          });
+      // Coordinate ONE canonical session ID when online so WS monitor & SyncQueue don't duplicate trips
+      let remoteSessionId: string | undefined;
+      if (online && transport.startRemoteSession) {
+        try {
+          const started = await auth.authenticatedCall((tok) =>
+            transport.startRemoteSession!(tok, vehicleInput.trim() || session?.account.vehicleId),
+          );
+          remoteSessionId = started.sessionId;
+        } catch (err) {
+          // Allow trip to enter Drive Mode and transparently display connection error + Retry
+          setActionError(
+            err instanceof Error
+              ? `Could not open remote session: ${err.message}`
+              : 'Could not open remote session on server.',
+          );
         }
-      },
-      onAlertCleared: (category) => {
-        void audio.clear(category);
-      },
-    });
+      }
+      remoteSessionIdRef.current = remoteSessionId;
 
-    setPhase('driving');
+      const trip = await syncQueue.startTrip({
+        vehicle: vehicleInput,
+        remoteId: remoteSessionId,
+      });
+      setActiveTrip(trip);
+      setElapsedSec(0);
+      setAudioOnlyDim(false);
+      setShowParkedTelemetry(false);
+      consecutiveCaptureErrorsRef.current = 0;
+
+      await inference.start(
+        bounds,
+        { ...prefs, optInMileage },
+        {
+          onSnapshot: setSnapshot,
+          onAlert: (ev) => {
+            void audio.trigger({ category: ev.category, severity: ev.severity });
+            if (activeTripRef.current) {
+              void syncQueue.recordAlert(activeTripRef.current.clientUuid, {
+                category: ev.category,
+                title: ev.title,
+                description: ev.description,
+                severity: ev.severity,
+                confidence: ev.confidence,
+                metadata: ev.metadata,
+                alreadyPersistedOnServer:
+                  snapshotRef.current.mode === 'server' && Boolean(remoteSessionIdRef.current),
+              });
+            }
+          },
+          onAlertCleared: (category) => {
+            void audio.clear(category);
+          },
+        },
+        { sessionId: remoteSessionId },
+      );
+
+      if (!online && inference.getSnapshot().mode === 'server') {
+        inference.reportExternalError(
+          'Device is offline. Server AI monitoring requires internet/Wi-Fi. Reconnect and tap Retry Connection.',
+        );
+      }
+
+      setPhase('driving');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to start Drive Mode.');
+    } finally {
+      setStartingDrive(false);
+    }
+  };
+
+  const handleRetryConnection = async () => {
+    setActionError('');
+    setRetryingConn(true);
+    try {
+      const online = await platform.isOnline();
+      setIsOffline(!online);
+      if (!online) {
+        inference.reportExternalError('Still offline. Connect to Wi-Fi or cellular data and try again.');
+        return;
+      }
+      if (!remoteSessionIdRef.current && transport.startRemoteSession) {
+        const started = await auth.authenticatedCall((tok) =>
+          transport.startRemoteSession!(tok, vehicleInput.trim() || session?.account.vehicleId),
+        );
+        remoteSessionIdRef.current = started.sessionId;
+      }
+      consecutiveCaptureErrorsRef.current = 0;
+      await inference.reconnectSource({ sessionId: remoteSessionIdRef.current });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Reconnection failed.';
+      inference.reportExternalError(msg);
+      setActionError(msg);
+    } finally {
+      setRetryingConn(false);
+    }
   };
 
   const handlePauseResume = async () => {
-    if (!activeTrip) return;
-    if (snapshot.isPaused) {
-      inference.resume();
-      await syncQueue.resumeTrip(activeTrip.clientUuid);
-    } else {
-      inference.pause();
-      await audio.stopAll();
-      await syncQueue.pauseTrip(activeTrip.clientUuid);
+    if (!activeTrip || pausingDrive) return;
+    setActionError('');
+    setPausingDrive(true);
+    try {
+      if (snapshot.isPaused) {
+        inference.resume();
+        await syncQueue.resumeTrip(activeTrip.clientUuid);
+      } else {
+        inference.pause();
+        await audio.stopAll();
+        await syncQueue.pauseTrip(activeTrip.clientUuid);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update trip pause state.');
+    } finally {
+      setPausingDrive(false);
     }
   };
 
   const handleEndDrive = useCallback(async () => {
-    await audio.stopAll();
-    const finalScore = snapshotRef.current.safetyScore;
-    await inference.stop();
-    if (activeTripRef.current) {
-      const finished = await syncQueue.endTrip(activeTripRef.current.clientUuid, finalScore);
-      setCompletedTrip(finished);
+    setActionError('');
+    setEndingDrive(true);
+    try {
+      await audio.stopAll();
+      const snapScore = snapshotRef.current.safetyScore;
+      await inference.stop();
+      if (remoteSessionIdRef.current && (await platform.isOnline())) {
+        await auth
+          .authenticatedCall((tok) => transport.stopTrip(tok, remoteSessionIdRef.current!))
+          .catch(() => {});
+      }
+      if (activeTripRef.current) {
+        const finished = await syncQueue.endTrip(
+          activeTripRef.current.clientUuid,
+          snapScore ?? undefined,
+        );
+        setCompletedTrip(finished);
+      }
+      remoteSessionIdRef.current = undefined;
+      setActiveTrip(null);
+      setPhase('summary');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Error ending trip. Try again.');
+    } finally {
+      setEndingDrive(false);
     }
-    setActiveTrip(null);
-    setPhase('summary');
-  }, [audio, inference, syncQueue]);
+  }, [audio, auth, inference, platform, syncQueue, transport]);
 
   if (phase === 'pretrip') {
     return (
@@ -297,14 +448,19 @@ export default function DriveModeScreen() {
         <View style={styles.header}>
           <Text style={[styles.title, { color: palette.textPrimary }]}>Pre-Trip Setup</Text>
           <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-            Mount your phone securely, verify framing, and test audio before driving.
+            Mount your camera securely, verify framing, and test audio before driving.
           </Text>
         </View>
 
-        {quotaError ? (
-          <SurfaceCard style={{ backgroundColor: palette.statusCautionBg, borderColor: palette.statusCaution }}>
-            <Text style={[styles.noticeText, { color: palette.statusCaution }]}>{quotaError}</Text>
-          </SurfaceCard>
+        {isOffline ? (
+          <ErrorBanner
+            message="You are currently offline. Live server AI monitoring needs network connectivity; offline trips queue locally."
+            tone="warning"
+          />
+        ) : null}
+
+        {actionError ? (
+          <ErrorBanner message={actionError} tone="error" onDismiss={() => setActionError('')} />
         ) : null}
 
         <SurfaceCard style={styles.previewCard}>
@@ -365,13 +521,15 @@ export default function DriveModeScreen() {
           <ActionButton
             label="Test Alert Chime"
             variant="secondary"
-            onPress={() => void audio.testChime()}
+            loading={testingChime}
+            onPress={() => void handleTestChime()}
           />
         </SurfaceCard>
 
         <ActionButton
           label="Start Drive Mode"
           largeDrive
+          loading={startingDrive}
           onPress={() => void handleStartDrive()}
         />
       </ScreenContainer>
@@ -385,14 +543,14 @@ export default function DriveModeScreen() {
           <Text style={[styles.title, { color: palette.textPrimary }]}>Trip Completed</Text>
           <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
             {completedTrip?.syncStatus === 'synced'
-              ? 'Trip summary synced to your history.'
-              : 'Saved locally and queued to sync when online.'}
+              ? 'Trip summary synced to your fleet history.'
+              : 'Saved locally on device and queued to sync when online.'}
           </Text>
         </View>
 
         <SurfaceCard style={styles.summaryCard}>
           <Text style={[styles.summaryScore, { color: palette.accentPrimary }]}>
-            {completedTrip?.safetyScore ?? 100} / 100
+            {completedTrip ? `${completedTrip.safetyScore} / 100` : '—'}
           </Text>
           <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
             {completedTrip?.vehicle} • {completedTrip?.durationMinutes ?? 1} min •{' '}
@@ -405,22 +563,54 @@ export default function DriveModeScreen() {
     );
   }
 
-  // Automotive OLED Drive Mode
+  // Automotive OLED Drive Mode — 100% honest visual semantics (never green on failure/connecting)
+  const isSensorUnavailable =
+    snapshot.sensorStatus === 'error' ||
+    snapshot.sensorStatus === 'connecting' ||
+    snapshot.sensorStatus === 'reconnecting' ||
+    snapshot.sensorStatus === 'calibrating' ||
+    snapshot.safetyScore === null;
+
   const haloColor =
-    snapshot.safetyState === 'critical'
+    snapshot.sensorStatus === 'error'
       ? palette.statusCritical
-      : snapshot.safetyState === 'warning' || snapshot.safetyState === 'caution'
+      : snapshot.sensorStatus === 'connecting' ||
+          snapshot.sensorStatus === 'reconnecting' ||
+          snapshot.sensorStatus === 'calibrating' ||
+          snapshot.sensorStatus === 'paused'
         ? palette.statusCaution
-        : palette.statusSafe;
+        : snapshot.safetyState === 'critical'
+          ? palette.statusCritical
+          : snapshot.safetyState === 'warning' || snapshot.safetyState === 'caution'
+            ? palette.statusCaution
+            : palette.statusSafe;
+
+  const connectionBadgeLabel = isOffline
+    ? 'Offline — AI Paused'
+    : snapshot.sensorStatus === 'error'
+      ? 'AI Error'
+      : snapshot.sensorStatus === 'reconnecting'
+        ? 'Reconnecting...'
+        : snapshot.sensorStatus === 'connecting'
+          ? 'Connecting...'
+          : snapshot.mode === 'server'
+            ? 'Live Server AI'
+            : 'On-Device Mode';
+
+  const connectionBadgeTone =
+    isOffline || snapshot.sensorStatus === 'error'
+      ? 'critical'
+      : snapshot.sensorStatus === 'connecting' ||
+          snapshot.sensorStatus === 'reconnecting' ||
+          snapshot.sensorStatus === 'calibrating'
+        ? 'caution'
+        : 'safe';
 
   return (
     <ScreenContainer scrollable={false} contentStyle={styles.driveRoot}>
       <View style={styles.driveTopBar}>
         <View style={styles.driveBadgeRow}>
-          <StatusBadge
-            label={isOffline ? 'Offline Local Mode' : snapshot.mode === 'server' ? 'Server Mode' : 'On-Device'}
-            tone={isOffline ? 'caution' : 'safe'}
-          />
+          <StatusBadge label={connectionBadgeLabel} tone={connectionBadgeTone} />
           {snapshot.thermalThrottled ? (
             <StatusBadge label={`Thermal ${snapshot.targetFps} FPS`} tone="caution" />
           ) : null}
@@ -430,10 +620,23 @@ export default function DriveModeScreen() {
         </Text>
       </View>
 
+      {snapshot.sensorStatus === 'error' ? (
+        <ErrorBanner
+          message={snapshot.sensorError ?? 'AI monitoring sensor unavailable.'}
+          tone="error"
+          onRetry={snapshot.mode === 'server' ? () => void handleRetryConnection() : undefined}
+          retryLabel={retryingConn ? 'Retrying...' : 'Retry'}
+        />
+      ) : actionError ? (
+        <ErrorBanner message={actionError} tone="warning" onDismiss={() => setActionError('')} />
+      ) : null}
+
       <View style={[styles.driveMain, isLandscape && styles.driveMainLandscape]}>
         <View style={[styles.haloCard, { borderColor: haloColor, backgroundColor: palette.bgSurface }]}>
           <View style={[styles.haloRing, { borderColor: haloColor }]}>
-            <Text style={[styles.haloScore, { color: haloColor }]}>{snapshot.safetyScore}</Text>
+            <Text style={[styles.haloScore, { color: haloColor }]}>
+              {isSensorUnavailable ? '—' : snapshot.safetyScore}
+            </Text>
           </View>
           <Text style={[styles.haloHeadline, { color: palette.textPrimary }]}>
             {snapshot.statusHeadline}
@@ -441,6 +644,14 @@ export default function DriveModeScreen() {
           <Text style={[styles.haloDetail, { color: palette.textSecondary }]}>
             {snapshot.statusDetail}
           </Text>
+          {snapshot.sensorStatus === 'error' && snapshot.mode === 'server' ? (
+            <ActionButton
+              label="Retry AI Server Connection"
+              variant="secondary"
+              loading={retryingConn}
+              onPress={() => void handleRetryConnection()}
+            />
+          ) : null}
         </View>
 
         {!audioOnlyDim && pipExpanded ? (
@@ -478,6 +689,7 @@ export default function DriveModeScreen() {
             label={snapshot.isPaused ? 'Resume' : 'Pause'}
             variant="secondary"
             largeDrive
+            loading={pausingDrive}
             onPress={() => void handlePauseResume()}
             style={styles.flexBtn}
           />
@@ -499,7 +711,7 @@ export default function DriveModeScreen() {
         ) : null}
 
         <HoldToConfirmButton
-          label="Hold 1.5s to End Trip"
+          label={endingDrive ? 'Ending Trip...' : 'Hold 1.5s to End Trip'}
           onConfirm={() => void handleEndDrive()}
         />
       </View>
@@ -511,13 +723,17 @@ export default function DriveModeScreen() {
               Parked Telemetry Details
             </Text>
             <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
+              Sensor Status: {snapshot.sensorStatus.toUpperCase()} • Mode: {snapshot.mode}
+            </Text>
+            <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
               Eye Openness (EAR): {snapshot.ear.toFixed(3)} ({snapshot.eyeStatus})
             </Text>
             <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
               Head Yaw / Pitch: {snapshot.yaw.toFixed(1)}° / {snapshot.pitch.toFixed(1)}° ({snapshot.headPose})
             </Text>
             <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
-              Target Rate: {snapshot.targetFps} FPS • Mode: {snapshot.mode}
+              Target Rate: {snapshot.targetFps} FPS • Last Frame:{' '}
+              {snapshot.lastFrameAtMs ? new Date(snapshot.lastFrameAtMs).toLocaleTimeString() : 'None'}
             </Text>
             <ActionButton
               label="Recalibrate Baseline"
@@ -546,10 +762,6 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: Typography.bodySm,
     lineHeight: 20,
-  },
-  noticeText: {
-    fontSize: Typography.bodySm,
-    fontWeight: '600',
   },
   previewCard: {
     padding: 0,

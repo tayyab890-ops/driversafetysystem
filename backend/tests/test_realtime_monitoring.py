@@ -87,8 +87,8 @@ def run_tests():
         _, pre_alert, _ = dist_detector.evaluate(0.0, -25.0)
         assert pre_alert is False, f"Pitch frame {i+1} should not alert before threshold"
     status_down, is_alert_down, sev_down = dist_detector.evaluate(0.0, -25.0)
-    assert is_alert_down is True, "Expected phone/downward gaze alert on frame 8"
-    assert "PHONE" in status_down or "DOWNWARD" in status_down
+    assert is_alert_down is True, "Expected looking-down alert on frame 8"
+    assert "LOOKING DOWN" in status_down or "DOWNWARD" in status_down
     print(f"✓ Downward gaze detected: status='{status_down}', is_alert={is_alert_down}, severity='{sev_down}'")
 
     # Head turned off-road (Yaw 30°: frames 1-7 non-alerting, frame 8 triggers alert)

@@ -56,15 +56,24 @@ export function AppModulesProvider({ children }: { children: React.ReactNode }) 
 
     const inferenceSource: InferenceSource =
       inferenceMode === 'server'
-        ? new ServerWsFrameAdapter(async () => {
+        ? new ServerWsFrameAdapter(async (providedSessionId?: string) => {
             const wsBase = apiUrl.replace(/^http/, 'ws');
-            const sessionId = await auth.authenticatedCall((tok) =>
-              transport.startRemoteSession
-                ? transport.startRemoteSession(tok, auth.getSession()?.account.vehicleId)
-                : Promise.resolve({ sessionId: 'active' }),
-            ).then((r) => r.sessionId);
+            let sessionId = providedSessionId;
+            if (!sessionId || sessionId.startsWith('LOCAL-')) {
+              sessionId = await auth
+                .authenticatedCall((tok) =>
+                  transport.startRemoteSession
+                    ? transport.startRemoteSession(tok, auth.getSession()?.account.vehicleId)
+                    : Promise.resolve({ sessionId: 'active' }),
+                )
+                .then((r) => r.sessionId);
+            }
+            const resolvedSessionId = sessionId || 'active';
             const tok = auth.getSession()?.accessToken ?? '';
-            return `${wsBase}/ws/monitor/${encodeURIComponent(sessionId)}?token=${encodeURIComponent(tok)}`;
+            if (!tok) {
+              throw new Error('Authentication session expired. Please sign in again.');
+            }
+            return `${wsBase}/ws/monitor/${encodeURIComponent(resolvedSessionId)}?token=${encodeURIComponent(tok)}`;
           })
         : new OnDeviceMediaPipeAdapter();
 

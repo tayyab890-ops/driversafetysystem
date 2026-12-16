@@ -30,6 +30,14 @@ const VOICE_PROMPTS: Record<AlertCategory, Record<'standard' | 'critical', strin
     standard: 'Look ahead on the road.',
     critical: 'Keep your eyes on the road.',
   },
+  phone: {
+    standard: 'Phone detected. Put it away.',
+    critical: 'Stop using the phone while driving.',
+  },
+  weapon: {
+    standard: 'Cabin threat candidate. Verify safety.',
+    critical: 'Threat candidate detected. Verify immediately.',
+  },
   face_absent: {
     standard: 'Face not visible. Adjust camera.',
     critical: 'Face not visible. Adjust camera.',

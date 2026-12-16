@@ -80,6 +80,7 @@ class BillingInvoice(Base):
     __tablename__ = "billing_invoices"
 
     id = Column(String(50), primary_key=True, default=lambda: f"INV-{uuid.uuid4().hex[:8].upper()}")
+    organization_id = Column(String(50), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
     user_id = Column(String(50), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     plan_code = Column(String(40), nullable=False, default="fleet_pro_monthly")
     amount = Column(Float, nullable=False, default=49.0)
@@ -94,4 +95,5 @@ class BillingInvoice(Base):
     rejection_reason = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    organization = relationship("Organization", back_populates="invoices")
     user = relationship("User", back_populates="invoices")

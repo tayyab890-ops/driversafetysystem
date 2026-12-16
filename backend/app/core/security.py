@@ -72,11 +72,16 @@ def _b64url_decode(s: str) -> bytes:
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """Create a signed JWT access token."""
+    """Create a signed JWT access token.
+
+    Tenant tokens use kind="user" (default). Platform control-plane tokens MUST set
+    kind="superadmin" and are rejected by require_admin / get_current_user.
+    """
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     )
+    to_encode.setdefault("kind", "user")
     to_encode.update({"exp": int(expire.timestamp()), "type": "access"})
 
     header = {"alg": "HS256", "typ": "JWT"}

@@ -1,5 +1,5 @@
 """
-DriveGuard AI — Session Management & Offline Batch Sync Routes
+DriveGuard AI — Session Management & Offline Batch Sync Routes (Multi-Tenant Scoped)
 """
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -36,6 +36,16 @@ def _parse_iso(val: Optional[str]) -> datetime:
         return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
     except ValueError:
         return datetime.now(timezone.utc)
+
+
+def _can_access_session(user: User, session: DrivingSession) -> bool:
+    if session.driver_id == user.id:
+        return True
+    if user.role == "admin":
+        if user.organization_id and session.organization_id:
+            return user.organization_id == session.organization_id
+        return True
+    return False
 
 
 def _serialize_canonical_trip(s: DrivingSession, driver_name: str) -> dict:
@@ -104,6 +114,7 @@ def start_session(
             }
 
     session = DrivingSession(
+        organization_id=user.organization_id,
         driver_id=user.id,
         vehicle=payload.vehicle or user.vehicle_id or "Unassigned",
         status="active",
@@ -143,7 +154,7 @@ async def stop_session(
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    if session.driver_id != user.id and user.role != "admin":
+    if not _can_access_session(user, session):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to stop this session")
 
     if session.lifecycle_state == "completed" or session.status == "completed":
@@ -173,7 +184,10 @@ async def stop_session(
 
     driver = db.query(User).filter(User.id == session.driver_id).first()
     canonical = _serialize_canonical_trip(session, driver.name if driver else "Driver")
-    await ws_manager.broadcast_to_admins({"type": "trip_updated", "trip": canonical})
+    await ws_manager.broadcast_to_admins(
+        {"type": "trip_updated", "trip": canonical},
+        organization_id=session.organization_id,
+    )
 
     return {
         **canonical,
@@ -201,16 +215,21 @@ async def sync_trip_batch(
     )
 
     is_new_trip = existing is None
-    if existing and existing.driver_id != user.id and user.role != "admin":
+    if existing and not _can_access_session(user, existing):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this trip.")
 
     lifecycle = str(trip_in.get("lifecycleState") or "completed")
     safety = str(trip_in.get("safetyState") or "normal")
-    legacy_status = "completed" if lifecycle == "completed" else ("paused" if lifecycle == "paused" else (safety if safety in ("warning", "critical") else "active"))
+    legacy_status = (
+        "completed"
+        if lifecycle == "completed"
+        else ("paused" if lifecycle == "paused" else (safety if safety in ("warning", "critical") else "active"))
+    )
 
     if not existing:
         existing = DrivingSession(
             client_uuid=client_uuid,
+            organization_id=user.organization_id,
             driver_id=user.id,
             vehicle=str(trip_in.get("vehicle") or user.vehicle_id or "Primary Vehicle"),
             start_time=_parse_iso(trip_in.get("startTime")),
@@ -232,6 +251,10 @@ async def sync_trip_batch(
             ent.free_trips_used += 1
             ent.status_label = f"Free Tier ({ent.free_trips_used} of {ent.free_trips_limit} trips used)"
     else:
+        if not existing.client_uuid:
+            existing.client_uuid = client_uuid
+        if not existing.organization_id:
+            existing.organization_id = user.organization_id
         existing.lifecycle_state = lifecycle
         existing.safety_state = safety
         existing.status = legacy_status
@@ -244,7 +267,20 @@ async def sync_trip_batch(
         if trip_in.get("mileage") is not None:
             existing.miles_monitored = float(trip_in.get("mileage"))
 
+    # Idempotent telemetry ingestion: skip timestamps already persisted for this session
+    existing_ts = set()
+    if not is_new_trip:
+        existing_ts = {
+            r[0].replace(tzinfo=timezone.utc).isoformat() if r[0].tzinfo is None else r[0].astimezone(timezone.utc).isoformat()
+            for r in db.query(TelemetryRecord.timestamp).filter(TelemetryRecord.session_id == existing.id).all()
+            if r[0] is not None
+        }
+
     for pt in payload.telemetry:
+        pt_ts = _parse_iso(pt.get("timestamp"))
+        if pt_ts.isoformat() in existing_ts:
+            continue
+        existing_ts.add(pt_ts.isoformat())
         db.add(
             TelemetryRecord(
                 session_id=existing.id,
@@ -258,7 +294,7 @@ async def sync_trip_batch(
                 head_pitch=float(pt.get("pitch", 0.0)),
                 head_roll=0.0,
                 safety_score=int(pt.get("safetyScore", existing.safety_score)),
-                timestamp=_parse_iso(pt.get("timestamp")),
+                timestamp=pt_ts,
             )
         )
 
@@ -275,6 +311,7 @@ async def sync_trip_batch(
         meta = al.get("metadata") or {}
         new_alert = SafetyAlert(
             client_uuid=al_uuid,
+            organization_id=existing.organization_id or user.organization_id,
             session_id=existing.id,
             driver_id=existing.driver_id,
             category=str(al.get("category") or "drowsiness"),
@@ -305,7 +342,10 @@ async def sync_trip_batch(
     db.refresh(existing)
 
     canonical = _serialize_canonical_trip(existing, user.name)
-    await ws_manager.broadcast_to_admins({"type": "trip_updated", "trip": canonical})
+    await ws_manager.broadcast_to_admins(
+        {"type": "trip_updated", "trip": canonical},
+        organization_id=existing.organization_id,
+    )
     for a in newly_created_alerts:
         await ws_manager.broadcast_to_admins(
             {
@@ -326,7 +366,8 @@ async def sync_trip_batch(
                     "adminTriageStatus": a.admin_triage_status,
                     "syncStatus": "synced",
                 },
-            }
+            },
+            organization_id=existing.organization_id,
         )
 
     return canonical
@@ -337,13 +378,15 @@ def get_active_sessions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Get active sessions across all non-completed states for current user (or all for admin)."""
+    """Get active sessions across all non-completed states for current user (or org for admin)."""
     query = db.query(DrivingSession).filter(
         DrivingSession.lifecycle_state != "completed",
         DrivingSession.status != "completed",
     )
     if user.role != "admin":
         query = query.filter(DrivingSession.driver_id == user.id)
+    elif user.organization_id:
+        query = query.filter(DrivingSession.organization_id == user.organization_id)
     sessions = query.order_by(desc(DrivingSession.start_time)).all()
 
     result = []
@@ -368,7 +411,7 @@ def get_session_detail(
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    if session.driver_id != user.id and user.role != "admin":
+    if not _can_access_session(user, session):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
     driver = db.query(User).filter(User.id == session.driver_id).first()

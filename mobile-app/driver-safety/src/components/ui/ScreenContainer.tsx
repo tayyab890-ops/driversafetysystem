@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { createContext, useContext } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -9,15 +9,25 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCalmTheme } from '../../theme/ThemeProvider';
 import { Spacing } from '../../theme/tokens';
+
+const IOS_TAB_BAR_MIN_INSET = 49;
+const IOS_FLOATING_TAB_BAR_HEIGHT = 72;
+
+const BottomTabBarContext = createContext(false);
+
+export function BottomTabBarProvider({ children }: { children: React.ReactNode }) {
+  return <BottomTabBarContext.Provider value={true}>{children}</BottomTabBarContext.Provider>;
+}
 
 interface ScreenContainerProps {
   children: React.ReactNode;
   scrollable?: boolean;
   refreshing?: boolean;
   onRefresh?: () => void;
+  hasBottomTabBar?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
 }
 
@@ -26,13 +36,31 @@ export function ScreenContainer({
   scrollable = true,
   refreshing = false,
   onRefresh,
+  hasBottomTabBar,
   contentStyle,
 }: ScreenContainerProps) {
   const { palette } = useCalmTheme();
+  const insets = useSafeAreaInsets();
+  const inBottomTabs = useContext(BottomTabBarContext);
+  const hasTabBar = hasBottomTabBar ?? inBottomTabs;
+
+  // On iOS NativeTabs, insets.bottom may already include the tab bar (>=49pt)
+  // or only reflect the home indicator (0/34pt on floating Liquid Glass bars).
+  const bottomClearance =
+    Platform.OS === 'ios' && hasTabBar
+      ? insets.bottom >= IOS_TAB_BAR_MIN_INSET
+        ? insets.bottom
+        : insets.bottom + IOS_FLOATING_TAB_BAR_HEIGHT
+      : insets.bottom;
+
+  const scrollPaddingBottom = bottomClearance + Spacing.xxl;
+  const staticPaddingBottom = bottomClearance + Spacing.lg;
 
   const inner = scrollable ? (
     <ScrollView
-      contentContainerStyle={[styles.scrollContent, contentStyle]}
+      contentInsetAdjustmentBehavior="never"
+      scrollIndicatorInsets={{ bottom: bottomClearance }}
+      contentContainerStyle={[styles.scrollContent, { paddingBottom: scrollPaddingBottom }, contentStyle]}
       keyboardShouldPersistTaps="handled"
       refreshControl={
         onRefresh ? (
@@ -47,7 +75,7 @@ export function ScreenContainer({
       {children}
     </ScrollView>
   ) : (
-    <View style={[styles.staticContent, contentStyle]}>{children}</View>
+    <View style={[styles.staticContent, { paddingBottom: staticPaddingBottom }, contentStyle]}>{children}</View>
   );
 
   return (
@@ -72,7 +100,6 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: Spacing.lg,
     gap: Spacing.lg,
-    paddingBottom: Spacing.xxl * 2,
   },
   staticContent: {
     flex: 1,

@@ -6,10 +6,24 @@ from typing import Optional
 
 
 class RegisterRequest(BaseModel):
+    """Fleet Manager (Admin) organization sign-up request."""
     name: str = Field(..., min_length=2, max_length=100)
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128)
-    role: str = Field(default="driver")
+    organization_name: Optional[str] = Field(default=None, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=32)
+    role: str = Field(default="admin")
+    vehicle_id: Optional[str] = None
+    device_id: Optional[str] = "default"
+    platform: Optional[str] = "mobile"
+
+
+class RegisterPersonalRequest(BaseModel):
+    """Personal Driver solo account sign-up request."""
+    name: str = Field(..., min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+    phone: Optional[str] = Field(default=None, max_length=32)
     vehicle_id: Optional[str] = None
     device_id: Optional[str] = "default"
     platform: Optional[str] = "mobile"
@@ -75,10 +89,17 @@ class UserResponse(BaseModel):
     name: str
     email: str
     role: str
+    organization_id: Optional[str] = None
+    organization_name: Optional[str] = None
+    org_type: Optional[str] = None  # 'personal' | 'fleet'
+    is_org_owner: bool = False
+    plan_tier: Optional[str] = None  # org plan: 'free' | 'pro'
+    max_drivers: Optional[int] = None
     vehicle_id: Optional[str] = None
     phone: Optional[str] = None
     avatar: Optional[str] = None
     is_active: bool
+    must_change_password: bool = False
 
     model_config = {"from_attributes": True}
 

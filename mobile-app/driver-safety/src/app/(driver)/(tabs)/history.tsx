@@ -1,8 +1,9 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { SimpleTrendChart } from '../../../components/ui/SimpleTrendChart';
@@ -32,10 +33,15 @@ export default function DriverHistoryScreen() {
   const [severityFilter, setSeverityFilter] = useState<string>('all');
 
   const [report, setReport] = useState<DriverWeeklyReport | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [error, setError] = useState('');
 
   const loadSegment = useCallback(async () => {
     setRefreshing(true);
+    setError('');
     try {
       if (segment === 'trips') {
         const res = await syncQueue.listTrips(1, 15);
@@ -54,8 +60,11 @@ export default function DriverHistoryScreen() {
         const rep = await syncQueue.getWeeklyReport();
         setReport(rep);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load history data.');
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
   }, [segment, syncQueue, categoryFilter, severityFilter]);
 
@@ -66,26 +75,42 @@ export default function DriverHistoryScreen() {
   );
 
   const handleLoadMoreTrips = async () => {
-    if (tripPage >= tripPages) return;
-    const res = await syncQueue.listTrips(tripPage + 1, 15);
-    setTrips((prev) => [...prev, ...res.items]);
-    setTripPage(res.page);
-    setTripPages(res.pages);
+    if (tripPage >= tripPages || loadingMore) return;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const res = await syncQueue.listTrips(tripPage + 1, 15);
+      setTrips((prev) => [...prev, ...res.items]);
+      setTripPage(res.page);
+      setTripPages(res.pages);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load more trips.');
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const handleShareReport = async () => {
     if (!report) return;
-    const lines = [
-      'DriveGuard AI Weekly Safety Summary',
-      `Trips Monitored: ${report.totalTrips}`,
-      `Total Hours: ${report.totalHoursMonitored}`,
-      `Total Mileage: ${report.totalMiles} mi`,
-      `Average Safety Score: ${report.weeklySafetyAverage}/100`,
-      `Drowsiness Alerts: ${report.drowsinessCount}`,
-      `Distraction Alerts: ${report.distractionCount}`,
-      `Face Absent Alerts: ${report.faceAbsentCount}`,
-    ].join('\n');
-    await platform.shareTextFile('driveguard-weekly-report.txt', lines, 'text/plain');
+    setSharing(true);
+    setError('');
+    try {
+      const lines = [
+        'DriveGuard AI Weekly Safety Summary',
+        `Trips Monitored: ${report.totalTrips}`,
+        `Total Hours: ${report.totalHoursMonitored}`,
+        `Total Mileage: ${report.totalMiles} mi`,
+        `Average Safety Score: ${report.weeklySafetyAverage}/100`,
+        `Drowsiness Alerts: ${report.drowsinessCount}`,
+        `Distraction Alerts: ${report.distractionCount}`,
+        `Face Absent Alerts: ${report.faceAbsentCount}`,
+      ].join('\n');
+      await platform.shareTextFile('driveguard-weekly-report.txt', lines, 'text/plain');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to share safety report.');
+    } finally {
+      setSharing(false);
+    }
   };
 
   const visibleAlerts = alerts.filter((a) => {
@@ -111,6 +136,17 @@ export default function DriverHistoryScreen() {
           { value: 'reports', label: 'Reports' },
         ]}
       />
+
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadSegment()} />
+      ) : null}
+
+      {initialLoading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator color={palette.accentPrimary} />
+          <Text style={[styles.rowSub, { color: palette.textSecondary }]}>Loading history...</Text>
+        </SurfaceCard>
+      ) : null}
 
       {segment === 'trips' ? (
         <View style={styles.listWrap}>
@@ -155,7 +191,12 @@ export default function DriverHistoryScreen() {
             ))
           )}
           {tripPage < tripPages ? (
-            <ActionButton label="Load More Trips" variant="secondary" onPress={() => void handleLoadMoreTrips()} />
+            <ActionButton
+              label="Load More Trips"
+              variant="secondary"
+              loading={loadingMore}
+              onPress={() => void handleLoadMoreTrips()}
+            />
           ) : null}
         </View>
       ) : null}
@@ -266,6 +307,7 @@ export default function DriverHistoryScreen() {
 
               <ActionButton
                 label="Share Safety Report"
+                loading={sharing}
                 onPress={() => void handleShareReport()}
               />
             </>
@@ -280,6 +322,12 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.sm,
   },
   listWrap: {
     gap: Spacing.md,

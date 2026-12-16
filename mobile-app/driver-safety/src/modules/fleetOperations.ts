@@ -4,6 +4,7 @@ import type {
   AnalyticsRange,
   DriverDetail,
   DriverSummary,
+  EnrolledDriverResult,
   FleetAnalyticsData,
   PaginatedResult,
   SafetyAlert,
@@ -48,6 +49,14 @@ export class FleetOperations {
     );
   }
 
+  async getTripDetail(tripId: string): Promise<Trip> {
+    return this.auth.authenticatedCall((token) => this.transport.getAdminTripById(token, tripId));
+  }
+
+  async getAlertDetail(alertId: string): Promise<SafetyAlert> {
+    return this.auth.authenticatedCall((token) => this.transport.getAdminAlertById(token, alertId));
+  }
+
   async stopTrip(tripId: string): Promise<Trip> {
     return this.auth.authenticatedCall((token) => this.transport.stopTrip(token, tripId));
   }
@@ -75,9 +84,11 @@ export class FleetOperations {
   async enrollDriver(input: {
     name: string;
     email: string;
+    password?: string;
     phone?: string;
     vehicle?: string;
-  }): Promise<DriverSummary> {
+    sendEmail?: boolean;
+  }): Promise<EnrolledDriverResult> {
     return this.auth.authenticatedCall((token) => this.transport.enrollDriver(token, input));
   }
 

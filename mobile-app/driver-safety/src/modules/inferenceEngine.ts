@@ -19,7 +19,11 @@ import type {
   SafetyAlertMetadata,
 } from '../domain/types';
 import type { DevicePlatform, ThermalState } from '../seams/devicePlatform';
-import type { InferenceSource } from '../seams/inferenceSource';
+import type {
+  InferenceConnectionState,
+  InferenceSource,
+  InferenceStartOptions,
+} from '../seams/inferenceSource';
 
 export interface EmittedSafetyEvent {
   category: AlertCategory;
@@ -55,6 +59,8 @@ export class InferenceEngine {
   private baseline: CalibrationBaseline | null = null;
   private snapshot: InferenceSnapshot;
   private thermalUnsub: (() => void) | null = null;
+  private lastStartOptions: InferenceStartOptions | undefined;
+  private startedAtMs: number | null = null;
 
   // Calibration accumulators
   private calibrationStartMs: number | null = null;
@@ -95,7 +101,9 @@ export class InferenceEngine {
       targetFps: DEFAULT_TARGET_FPS,
       thermalThrottled: false,
       sensorStatus: 'ready',
-      safetyScore: 100,
+      sensorError: undefined,
+      lastFrameAtMs: null,
+      safetyScore: null,
       safetyState: 'normal',
       statusHeadline: 'Ready to Start',
       statusDetail: 'Mount your device and confirm camera framing.',
@@ -129,12 +137,15 @@ export class InferenceEngine {
     bounds: FleetPolicyBounds = DEFAULT_FLEET_POLICY_BOUNDS,
     preferences: DriverPreferences = DEFAULT_DRIVER_PREFERENCES,
     callbacks?: InferenceEngineCallbacks,
+    options?: InferenceStartOptions,
   ): Promise<void> {
     if (callbacks) {
       this.callbacks = callbacks;
     }
     this.bounds = bounds;
     this.thresholds = clampThresholdsToPolicy(preferences.thresholds, bounds);
+    this.lastStartOptions = options;
+    this.startedAtMs = Date.now();
     this.resetTimers();
 
     const thermal = this.platform.getThermalState();
@@ -145,12 +156,6 @@ export class InferenceEngine {
     this.thermalUnsub = this.platform.subscribeThermalState((nextThermal) => {
       this.handleThermalChange(nextThermal);
     });
-
-    await this.source.start({
-      onObservation: (obs) => this.ingestFrame(obs),
-      onError: (msg) => this.handleSourceError(msg),
-    });
-    this.source.setTargetFps?.(targetFps);
 
     const needsCalibration = this.baseline === null;
     this.snapshot = {
@@ -163,13 +168,32 @@ export class InferenceEngine {
       mode: this.source.mode,
       targetFps,
       thermalThrottled: throttled,
-      sensorStatus: needsCalibration ? 'calibrating' : 'active',
-      statusHeadline: needsCalibration ? 'Calibrating' : 'Focused',
-      statusDetail: needsCalibration
-        ? 'Look straight ahead for 2 seconds.'
-        : 'Baseline retained. Monitoring active.',
+      sensorStatus: this.source.requiresNetwork ? 'connecting' : needsCalibration ? 'calibrating' : 'active',
+      safetyScore: null,
+      statusHeadline: this.source.requiresNetwork
+        ? 'Connecting to AI Server'
+        : needsCalibration
+          ? 'Calibrating'
+          : 'Starting Sensor',
+      statusDetail: this.source.requiresNetwork
+        ? 'Establishing live monitoring link...'
+        : needsCalibration
+          ? 'Look straight ahead for 2 seconds.'
+          : 'Waiting for first verified frame.',
     };
     this.emitSnapshot();
+
+    // Start source AFTER setting isRunning=true so immediate synchronous errors
+    // (such as unbundled on_device mode) update the snapshot truthfully instead of being overwritten!
+    await this.source.start(
+      {
+        onObservation: (obs) => this.ingestFrame(obs),
+        onError: (msg) => this.handleSourceError(msg),
+        onStatusChange: (state, detail) => this.handleConnectionStatus(state, detail),
+      },
+      options,
+    );
+    this.source.setTargetFps?.(targetFps);
   }
 
   updatePreferences(preferences: DriverPreferences): void {
@@ -189,6 +213,8 @@ export class InferenceEngine {
       calibrationProgress: 0,
       baseline: null,
       sensorStatus: 'calibrating',
+      sensorError: undefined,
+      safetyScore: null,
       statusHeadline: 'Calibrating',
       statusDetail: 'Look straight ahead for 2 seconds.',
     };
@@ -211,11 +237,13 @@ export class InferenceEngine {
   resume(): void {
     if (!this.snapshot.isRunning) return;
     this.resetTimers();
+    this.startedAtMs = Date.now();
     const calibrating = this.baseline === null;
     this.snapshot = {
       ...this.snapshot,
       isPaused: false,
       sensorStatus: calibrating ? 'calibrating' : 'active',
+      sensorError: undefined,
       statusHeadline: calibrating ? 'Calibrating' : 'Focused',
       statusDetail: calibrating ? 'Look straight ahead for 2 seconds.' : 'Monitoring active.',
     };
@@ -227,6 +255,8 @@ export class InferenceEngine {
     this.thermalUnsub = null;
     await this.source.stop();
     this.baseline = null;
+    this.startedAtMs = null;
+    this.lastStartOptions = undefined;
     this.calibrationStartMs = null;
     this.calEarSamples = [];
     this.calYawSamples = [];
@@ -237,23 +267,68 @@ export class InferenceEngine {
   }
 
   /**
-   * Simulates a reconnect without wiping calibration baseline so network drops
-   * in tunnels do not force re-calibration mid-Trip.
+   * Reconnects the inference source without wiping calibration baseline so
+   * network drops in tunnels do not force re-calibration mid-Trip.
    */
-  async reconnectSource(): Promise<void> {
+  async reconnectSource(options?: InferenceStartOptions): Promise<void> {
     if (!this.snapshot.isRunning) return;
+    const nextOptions = options ?? this.lastStartOptions;
+    this.lastStartOptions = nextOptions;
+    this.startedAtMs = Date.now();
     await this.source.stop();
-    await this.source.start({
-      onObservation: (obs) => this.ingestFrame(obs),
-      onError: (msg) => this.handleSourceError(msg),
-    });
-    this.source.setTargetFps?.(this.snapshot.targetFps);
     this.snapshot = {
       ...this.snapshot,
-      sensorStatus: this.baseline ? 'active' : 'calibrating',
+      sensorStatus: this.source.requiresNetwork ? 'reconnecting' : this.baseline ? 'active' : 'calibrating',
       sensorError: undefined,
+      safetyScore: null,
+      statusHeadline: this.source.requiresNetwork ? 'Reconnecting' : this.baseline ? 'Focused' : 'Calibrating',
+      statusDetail: this.source.requiresNetwork
+        ? 'Re-establishing AI monitoring connection...'
+        : 'Monitoring resumed.',
     };
     this.emitSnapshot();
+
+    await this.source.start(
+      {
+        onObservation: (obs) => this.ingestFrame(obs),
+        onError: (msg) => this.handleSourceError(msg),
+        onStatusChange: (state, detail) => this.handleConnectionStatus(state, detail),
+      },
+      nextOptions,
+    );
+    this.source.setTargetFps?.(this.snapshot.targetFps);
+  }
+
+  /**
+   * Reports an external sensor/camera/network failure transparently (never keeps a stale green score).
+   */
+  reportExternalError(message: string): void {
+    if (!this.snapshot.isRunning) return;
+    this.handleSourceError(message);
+  }
+
+  /**
+   * Watchdog check: if no valid frame has arrived within maxAgeMs while running and active/calibrating,
+   * transition transparently to an error state with safetyScore=null so stale green numbers are never shown.
+   */
+  checkStaleFrame(nowMs: number = Date.now(), maxAgeMs = 6000): boolean {
+    if (!this.snapshot.isRunning || this.snapshot.isPaused) return false;
+    if (
+      this.snapshot.sensorStatus === 'error' ||
+      this.snapshot.sensorStatus === 'connecting' ||
+      this.snapshot.sensorStatus === 'reconnecting'
+    ) {
+      return false;
+    }
+    const refTime = this.snapshot.lastFrameAtMs ?? this.startedAtMs;
+    if (refTime === null) return false;
+    if (nowMs - refTime > maxAgeMs) {
+      this.handleSourceError(
+        'No live AI telemetry received from camera/server for over 6 seconds. Check connection or tap Retry.',
+      );
+      return true;
+    }
+    return false;
   }
 
   pushEncodedFrame(base64Jpeg: string): void {
@@ -305,6 +380,7 @@ export class InferenceEngine {
         calibrationProgress: 1,
         sensorStatus: 'active',
         sensorError: undefined,
+        lastFrameAtMs: nowMs,
         faceDetected: false,
         faceConfidence: 0,
         ear: 0,
@@ -452,6 +528,7 @@ export class InferenceEngine {
       baseline: this.baseline,
       sensorStatus: 'active',
       sensorError: undefined,
+      lastFrameAtMs: nowMs,
       safetyScore: finalScore,
       safetyState,
       statusHeadline,
@@ -500,6 +577,10 @@ export class InferenceEngine {
         calibrationProgress: 1,
         baseline: this.baseline,
         sensorStatus: 'active',
+        sensorError: undefined,
+        lastFrameAtMs: nowMs,
+        safetyScore: 100,
+        safetyState: 'normal',
         statusHeadline: 'Focused',
         statusDetail: 'Calibration complete. Monitoring active.',
         faceDetected: obs.faceDetected,
@@ -515,12 +596,44 @@ export class InferenceEngine {
       isCalibrating: true,
       calibrationProgress: Number(progress.toFixed(2)),
       sensorStatus: 'calibrating',
+      sensorError: undefined,
+      lastFrameAtMs: nowMs,
+      safetyScore: null,
       statusHeadline: obs.faceDetected ? 'Calibrating' : 'Center Your Face',
       statusDetail: obs.faceDetected
         ? 'Hold steady and look straight ahead.'
         : 'Position your face in view to calibrate.',
       faceDetected: obs.faceDetected,
       faceConfidence: obs.faceConfidence,
+    };
+    this.emitSnapshot();
+  }
+
+  private handleConnectionStatus(state: InferenceConnectionState, detail?: string): void {
+    if (!this.snapshot.isRunning) return;
+    if (state === 'open') {
+      const calibrating = this.baseline === null;
+      this.startedAtMs = Date.now();
+      this.snapshot = {
+        ...this.snapshot,
+        sensorStatus: calibrating ? 'calibrating' : 'active',
+        sensorError: undefined,
+        statusHeadline: calibrating ? 'Calibrating' : 'Connected',
+        statusDetail: detail ?? (calibrating ? 'Look straight ahead for 2 seconds.' : 'Live AI monitoring active.'),
+      };
+      this.emitSnapshot();
+      return;
+    }
+
+    this.snapshot = {
+      ...this.snapshot,
+      sensorStatus: state,
+      sensorError: state === 'reconnecting' ? detail : undefined,
+      safetyScore: null,
+      faceDetected: false,
+      faceConfidence: 0,
+      statusHeadline: state === 'reconnecting' ? 'Reconnecting to AI Server' : 'Connecting to AI Server',
+      statusDetail: detail ?? 'Waiting for backend AI monitoring link...',
     };
     this.emitSnapshot();
   }
@@ -543,7 +656,15 @@ export class InferenceEngine {
       ...this.snapshot,
       sensorStatus: 'error',
       sensorError: message,
-      statusHeadline: 'Sensor Issue',
+      safetyScore: null,
+      safetyState: 'critical',
+      faceDetected: false,
+      faceConfidence: 0,
+      ear: 0,
+      yaw: 0,
+      pitch: 0,
+      yawnDetected: false,
+      statusHeadline: 'Monitoring Unavailable',
       statusDetail: message,
     };
     this.emitSnapshot();
@@ -585,7 +706,9 @@ export class InferenceEngine {
 }
 
 export function resolveConfiguredInferenceMode(raw?: string): InferenceMode {
-  if (raw === 'server') return 'server';
-  if (raw === 'auto') return 'auto';
-  return 'on_device';
+  // Strip inline comments (e.g. "server # on_device | server") and whitespace
+  const cleaned = (raw ?? '').split('#')[0]?.trim().toLowerCase() ?? '';
+  if (cleaned === 'on_device') return 'on_device';
+  if (cleaned === 'auto') return 'auto';
+  return 'server';
 }

@@ -4,6 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
+import * as Network from 'expo-network';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import * as Sharing from 'expo-sharing';
@@ -334,7 +335,34 @@ export class ExpoNativePlatformAdapter implements DevicePlatform {
   }
 
   async isOnline(): Promise<boolean> {
-    return true;
+    if (Platform.OS === 'web') {
+      return typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    }
+    try {
+      const state = await Network.getNetworkStateAsync();
+      return Boolean(state.isConnected) && state.isInternetReachable !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  subscribeNetworkState(listener: (online: boolean) => void): () => void {
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined') return () => {};
+      const onOnline = () => listener(true);
+      const onOffline = () => listener(false);
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+      return () => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+      };
+    }
+    const sub = Network.addNetworkStateListener((state) => {
+      const reachable = Boolean(state.isConnected) && state.isInternetReachable !== false;
+      listener(reachable);
+    });
+    return () => sub.remove();
   }
 }
 

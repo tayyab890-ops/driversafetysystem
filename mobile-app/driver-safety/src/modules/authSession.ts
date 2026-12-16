@@ -201,14 +201,27 @@ export class AuthSession {
     return this.persistSession(payload, deviceId);
   }
 
-  async registerDriver(input: {
+  async registerFleetAdmin(input: {
+    name: string;
+    organizationName: string;
+    email: string;
+    password: string;
+    phone?: string;
+  }): Promise<DeviceSession> {
+    const deviceId = await this.ensureDeviceId();
+    const payload = await this.transport.registerFleetAdmin({ ...input, deviceId });
+    return this.persistSession(payload, deviceId);
+  }
+
+  async registerPersonalDriver(input: {
     name: string;
     email: string;
     password: string;
+    phone?: string;
     vehicleId?: string;
   }): Promise<DeviceSession> {
     const deviceId = await this.ensureDeviceId();
-    const payload = await this.transport.registerDriver({ ...input, deviceId });
+    const payload = await this.transport.registerPersonalDriver({ ...input, deviceId });
     return this.persistSession(payload, deviceId);
   }
 
@@ -225,6 +238,9 @@ export class AuthSession {
     await this.authenticatedCall((token) =>
       this.transport.changePassword(token, currentPassword, newPassword),
     );
+    if (this.session?.account.mustChangePassword) {
+      await this.updateCachedAccount({ ...this.session.account, mustChangePassword: false });
+    }
   }
 
   async updateCachedAccount(updated: Account): Promise<void> {

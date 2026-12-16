@@ -1,13 +1,14 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
 import { TextField } from '../../../components/ui/TextField';
-import type { DriverSummary } from '../../../domain/types';
+import type { DriverSummary, PlanEntitlement } from '../../../domain/types';
 import { useAppModules } from '../../../modules/appContainer';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
 import { Spacing, Typography } from '../../../theme/tokens';
@@ -15,22 +16,34 @@ import { Spacing, Typography } from '../../../theme/tokens';
 export default function AdminManageScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ q?: string }>();
-  const { auth, fleet } = useAppModules();
+  const { auth, fleet, session, entitlement } = useAppModules();
   const { palette } = useCalmTheme();
 
   const [search, setSearch] = useState(params.q ?? '');
   const [drivers, setDrivers] = useState<DriverSummary[]>([]);
+  const [plan, setPlan] = useState<PlanEntitlement | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [error, setError] = useState('');
 
   const loadDrivers = useCallback(async () => {
     setRefreshing(true);
+    setError('');
     try {
-      const res = await fleet.listDrivers({ page: 1, limit: 50, search });
+      const [res, nextPlan] = await Promise.all([
+        fleet.listDrivers({ page: 1, limit: 50, search }),
+        entitlement.getEntitlement().catch(() => null),
+      ]);
       setDrivers(res.items);
+      if (nextPlan) setPlan(nextPlan);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load driver directory.');
     } finally {
       setRefreshing(false);
+      setInitialLoading(false);
     }
-  }, [fleet, search]);
+  }, [fleet, search, entitlement]);
 
   useFocusEffect(
     useCallback(() => {
@@ -38,15 +51,57 @@ export default function AdminManageScreen() {
     }, [loadDrivers]),
   );
 
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setError('');
+    try {
+      await auth.signOut();
+      router.replace('/(auth)/login');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign out failed.');
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadDrivers()}>
       <View style={styles.headerRow}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Manage Fleet</Text>
+        <View style={styles.headerText}>
+          <Text style={[styles.title, { color: palette.textPrimary }]}>Manage Fleet</Text>
+          {session?.account.organizationName ? (
+            <Text style={[styles.caption, { color: palette.textSecondary }]}>
+              {session.account.organizationName}
+            </Text>
+          ) : null}
+        </View>
         <ActionButton
-          label="Enroll Driver"
+          label="Add Driver"
           onPress={() => router.push('/(admin)/enroll-driver')}
         />
       </View>
+
+      {plan ? (
+        <SurfaceCard style={styles.card}>
+          <View style={styles.headerRow}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Plan & Seats</Text>
+            <StatusBadge
+              label={plan.tier === 'pro' ? 'Fleet Pro' : 'Fleet Free'}
+              tone={plan.tier === 'pro' ? 'safe' : 'accent'}
+            />
+          </View>
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>
+            {plan.statusLabel}
+          </Text>
+          <Text style={[styles.caption, { color: palette.textSecondary }]}>
+            Driver seats: {plan.driversUsed ?? drivers.length}/{plan.maxDrivers ?? 3}. Upgrade on the Web Portal for more capacity.
+          </Text>
+        </SurfaceCard>
+      ) : null}
+
+      {error ? (
+        <ErrorBanner message={error} tone="error" onRetry={() => void loadDrivers()} />
+      ) : null}
 
       <SurfaceCard style={styles.card}>
         <ActionButton
@@ -63,12 +118,17 @@ export default function AdminManageScreen() {
         placeholder="Search by name, email, or vehicle"
       />
 
-      {drivers.length === 0 ? (
+      {initialLoading && drivers.length === 0 ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator color={palette.accentPrimary} />
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>Loading drivers...</Text>
+        </SurfaceCard>
+      ) : drivers.length === 0 ? (
         <SurfaceCard>
           <EmptyState
             icon="people-outline"
             title="No Drivers Found"
-            description="Enroll a Driver or adjust your search query."
+            description="Create a Driver account or adjust your search query."
           />
         </SurfaceCard>
       ) : (
@@ -98,7 +158,8 @@ export default function AdminManageScreen() {
         <ActionButton
           label="Sign Out"
           variant="secondary"
-          onPress={() => void auth.signOut().then(() => router.replace('/(auth)/login'))}
+          loading={signingOut}
+          onPress={() => void handleSignOut()}
         />
         <ActionButton
           label="Delete Account Permanently"
@@ -115,6 +176,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  headerText: {
+    flex: 1,
+    gap: 2,
+  },
+  loadingCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
     gap: Spacing.sm,
   },
   title: {

@@ -1,7 +1,8 @@
-import { useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
+import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -33,23 +34,43 @@ export default function DriverSettingsScreen() {
   const [plan, setPlan] = useState<PlanEntitlement | null>(null);
   const [consent, setConsent] = useState<ConsentRecord | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [statusMessage, setStatusMessage] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+  const [successMessage, setSuccessMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
 
-  useEffect(() => {
-    void Promise.all([
-      auth.authenticatedCall((tok) => transport.getDriverPreferences(tok)).catch(() => DEFAULT_DRIVER_PREFERENCES),
-      auth.authenticatedCall((tok) => transport.getFleetPolicyBounds(tok)).catch(() => DEFAULT_FLEET_POLICY_BOUNDS),
-      entitlement.getEntitlement(),
-      auth.getStoredConsent(),
-    ]).then(([loadedPrefs, loadedBounds, loadedPlan, storedConsent]) => {
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage('');
+    try {
+      const [loadedPrefs, loadedBounds, loadedPlan, storedConsent] = await Promise.all([
+        auth.authenticatedCall((tok) => transport.getDriverPreferences(tok)),
+        auth.authenticatedCall((tok) => transport.getFleetPolicyBounds(tok)),
+        entitlement.getEntitlement(),
+        auth.getStoredConsent(),
+      ]);
       setPrefs(loadedPrefs);
       setBounds(loadedBounds);
       setPlan(loadedPlan);
       setConsent(storedConsent);
       setAutoNightEnabled(loadedPrefs.autoNightMode);
-    });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? `Using cached defaults: ${err.message}`
+          : 'Unable to fetch settings from server. Showing local defaults.',
+      );
+    } finally {
+      setLoading(false);
+    }
   }, [auth, transport, entitlement, setAutoNightEnabled]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadSettings();
+    }, [loadSettings]),
+  );
 
   const handleSelectPreset = (nextPreset: Exclude<SensitivityPreset, 'custom'>) => {
     const clamped = clampThresholdsToPolicy(SENSITIVITY_PRESETS[nextPreset], bounds);
@@ -68,7 +89,8 @@ export default function DriverSettingsScreen() {
 
   const handleSave = async () => {
     setSaving(true);
-    setStatusMessage('');
+    setSuccessMessage('');
+    setErrorMessage('');
     try {
       const clamped = clampThresholdsToPolicy(prefs.thresholds, bounds);
       const next: DriverPreferences = { ...prefs, thresholds: clamped };
@@ -82,11 +104,24 @@ export default function DriverSettingsScreen() {
         hapticsEnabled: saved.hapticsEnabled,
       });
       setAutoNightEnabled(saved.autoNightMode);
-      setStatusMessage('Preferences saved and applied.');
+      setSuccessMessage('Preferences saved and applied.');
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Unable to save preferences.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to save preferences.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setErrorMessage('');
+    try {
+      await auth.signOut();
+      router.replace('/(auth)/login');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Sign out failed.');
+    } finally {
+      setSigningOut(false);
     }
   };
 
@@ -94,9 +129,27 @@ export default function DriverSettingsScreen() {
     <ScreenContainer>
       <Text style={[styles.title, { color: palette.textPrimary }]}>Settings</Text>
 
-      {statusMessage ? (
-        <SurfaceCard style={{ backgroundColor: palette.statusSafeBg, borderColor: palette.statusSafe }}>
-          <Text style={[styles.msgText, { color: palette.statusSafe }]}>{statusMessage}</Text>
+      {errorMessage ? (
+        <ErrorBanner
+          message={errorMessage}
+          tone="error"
+          onRetry={() => void loadSettings()}
+          onDismiss={() => setErrorMessage('')}
+        />
+      ) : null}
+
+      {successMessage ? (
+        <ErrorBanner
+          message={successMessage}
+          tone="success"
+          onDismiss={() => setSuccessMessage('')}
+        />
+      ) : null}
+
+      {loading ? (
+        <SurfaceCard style={styles.loadingCard}>
+          <ActivityIndicator color={palette.accentPrimary} />
+          <Text style={[styles.caption, { color: palette.textSecondary }]}>Loading preferences...</Text>
         </SurfaceCard>
       ) : null}
 
@@ -104,16 +157,35 @@ export default function DriverSettingsScreen() {
         <View style={styles.rowBetween}>
           <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Plan Entitlement</Text>
           <StatusBadge
-            label={plan?.tier === 'pro' ? 'Fleet Pro' : 'Free Tier'}
+            label={
+              plan?.accountMode === 'personal' || plan?.orgType === 'personal'
+                ? plan?.tier === 'pro'
+                  ? 'Personal Pro'
+                  : 'Personal Free'
+                : plan?.tier === 'pro'
+                  ? 'Fleet Pro'
+                  : 'Fleet Free'
+            }
             tone={plan?.tier === 'pro' ? 'safe' : 'accent'}
           />
         </View>
         <Text style={[styles.bodySub, { color: palette.textSecondary }]}>
           {plan?.statusLabel ?? 'Loading plan status...'}
         </Text>
-        <Text style={[styles.caption, { color: palette.textSecondary }]}>
-          Organization fleet plans are managed externally on the DriveGuard Web Portal.
-        </Text>
+        {plan?.accountMode === 'personal' || plan?.orgType === 'personal' ? (
+          <Text style={[styles.caption, { color: palette.textSecondary }]}>
+            {plan.tier === 'pro'
+              ? 'Unlimited trips on Personal Pro. Plans are unlocked via the DriveGuard Web Portal.'
+              : `Trip allowance: ${plan.freeTripsUsed} of ${plan.freeTripsLimit} used. Unlock Personal Pro on the Web Portal for unlimited trips.`}
+          </Text>
+        ) : (
+          <Text style={[styles.caption, { color: palette.textSecondary }]}>
+            Fleet driver seats and plan upgrades are managed by your organization on the DriveGuard Web Portal.
+            {typeof plan?.maxDrivers === 'number'
+              ? ` Seats in use: ${plan.driversUsed ?? 0}/${plan.maxDrivers}.`
+              : ''}
+          </Text>
+        )}
       </SurfaceCard>
 
       <SurfaceCard style={styles.card}>
@@ -200,7 +272,8 @@ export default function DriverSettingsScreen() {
         <ActionButton
           label="Sign Out"
           variant="secondary"
-          onPress={() => void auth.signOut().then(() => router.replace('/(auth)/login'))}
+          loading={signingOut}
+          onPress={() => void handleSignOut()}
         />
         <ActionButton
           label="Delete Account Permanently"
@@ -240,6 +313,11 @@ const styles = StyleSheet.create({
     fontSize: Typography.titleLg,
     fontWeight: '700',
   },
+  loadingCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+  },
   card: {
     gap: Spacing.md,
   },
@@ -259,10 +337,6 @@ const styles = StyleSheet.create({
   caption: {
     fontSize: Typography.caption,
     lineHeight: 18,
-  },
-  msgText: {
-    fontSize: Typography.bodySm,
-    fontWeight: '600',
   },
   disclosure: {
     minHeight: 44,
