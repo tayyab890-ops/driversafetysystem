@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { superadminApi } from '@/lib/superadminApi';
+import { SaBusyLabel } from '../components/SaModal';
 
 type Log = {
   id: string;
@@ -17,7 +18,9 @@ type Log = {
 
 export default function SuperadminAuditPage() {
   const [logs, setLogs] = useState<Log[]>([]);
+  const [total, setTotal] = useState(0);
   const [action, setAction] = useState('');
+  const [targetType, setTargetType] = useState('all');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -25,17 +28,24 @@ export default function SuperadminAuditPage() {
     try {
       setLoading(true);
       setError('');
-      const res = await superadminApi.listAuditLogs({ action, limit: 50 });
+      const res = await superadminApi.listAuditLogs({
+        action: action.trim() || undefined,
+        target_type: targetType,
+        limit: 100,
+        page: 1,
+      });
       setLogs(res.logs as unknown as Log[]);
+      setTotal(res.total || res.logs.length);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load audit logs');
     } finally {
       setLoading(false);
     }
-  }, [action]);
+  }, [action, targetType]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(() => void load(), 250);
+    return () => clearTimeout(t);
   }, [load]);
 
   return (
@@ -43,15 +53,31 @@ export default function SuperadminAuditPage() {
       <div className="sa-page-header">
         <div>
           <h1>Audit Log</h1>
-          <p>Immutable trail of Superadmin mutations — logins, plan changes, billing decisions, AI config.</p>
+          <p>
+            Superadmin mutations — logins, plan changes, billing decisions, AI config.
+            Showing {logs.length}
+            {total > logs.length ? ` of ${total}` : ''} entries.
+          </p>
         </div>
-        <button type="button" className="sa-btn" onClick={load} disabled={loading}>
-          <RefreshCw size={14} />
-          Refresh
+        <button type="button" className="sa-btn" onClick={() => void load()} disabled={loading}>
+          <SaBusyLabel
+            busy={loading}
+            idle={
+              <>
+                <RefreshCw size={14} aria-hidden />
+                Refresh
+              </>
+            }
+            busyText="Loading…"
+          />
         </button>
       </div>
 
-      {error && <div className="sa-error" style={{ marginBottom: 12 }}>{error}</div>}
+      {error ? (
+        <div className="sa-error" style={{ marginBottom: 12 }} role="alert">
+          {error}
+        </div>
+      ) : null}
 
       <div className="sa-toolbar">
         <input
@@ -59,7 +85,21 @@ export default function SuperadminAuditPage() {
           placeholder="Filter by action (e.g. billing)"
           value={action}
           onChange={(e) => setAction(e.target.value)}
+          aria-label="Filter by action"
         />
+        <select
+          className="sa-select"
+          value={targetType}
+          onChange={(e) => setTargetType(e.target.value)}
+          aria-label="Filter by target type"
+        >
+          <option value="all">All targets</option>
+          <option value="user">User</option>
+          <option value="organization">Organization</option>
+          <option value="billing_invoice">Billing invoice</option>
+          <option value="platform_settings">Platform settings</option>
+          <option value="super_admin">Superadmin</option>
+        </select>
       </div>
 
       <div className="sa-table-wrap">
@@ -82,7 +122,7 @@ export default function SuperadminAuditPage() {
                 <td className="sa-mono">{log.actorEmail || '—'}</td>
                 <td>
                   <div style={{ fontWeight: 600 }}>{log.action}</div>
-                  {log.detail && <div className="sa-muted">{log.detail}</div>}
+                  {log.detail ? <div className="sa-muted">{log.detail}</div> : null}
                 </td>
                 <td className="sa-mono sa-muted">
                   {log.targetType || '—'}
@@ -94,7 +134,14 @@ export default function SuperadminAuditPage() {
             {!logs.length && (
               <tr>
                 <td colSpan={5} className="sa-empty">
-                  {loading ? 'Loading…' : 'No audit entries yet.'}
+                  {loading ? (
+                    <span className="sa-loading-inline">
+                      <span className="sa-guard-loader" aria-hidden />
+                      Loading…
+                    </span>
+                  ) : (
+                    'No audit entries match these filters.'
+                  )}
                 </td>
               </tr>
             )}

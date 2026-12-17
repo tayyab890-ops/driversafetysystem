@@ -63,7 +63,7 @@
 body {
   background-color: var(--bg-main);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-sans), 'Instrument Sans', system-ui, sans-serif;
   transition: background-color 0.25s ease, color 0.25s ease;
   overflow-x: hidden;
 }
@@ -135,16 +135,25 @@ body {
 
 /* Custom Typography Classes */
 .font-display {
-  font-family: var(--font-antonio), 'Antonio', 'Pathway Gothic One', sans-serif;
+  font-family: var(--font-display), 'Outfit', system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.font-accent {
+  font-family: var(--font-display), 'Outfit', system-ui, sans-serif;
   letter-spacing: -0.01em;
 }
 
 .font-sans {
-  font-family: var(--font-sans), 'Manrope', 'Inter', -apple-system, sans-serif;
+  font-family: var(--font-sans), 'Instrument Sans', system-ui, sans-serif;
 }
 
 .font-mono {
   font-family: var(--font-mono), 'JetBrains Mono', monospace;
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display), 'Outfit', system-ui, sans-serif;
 }
 
 /* Premium 3D Hero Buttons */
@@ -1526,3 +1535,108 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+
+/* ========== Guard Line marketing theme ========== */
+.guard-line {
+  --gl-indigo: #4F46E5;
+  --gl-black: #000000;
+  --gl-white: #FFFFFF;
+  --gl-slate: #0F172A;
+  --font-accent: var(--font-display);
+  color: var(--gl-black);
+  background: var(--gl-white);
+  font-family: var(--font-sans), 'Instrument Sans', system-ui, sans-serif;
+}
+
+.guard-line .font-display,
+.guard-line h1,
+.guard-line h2,
+.guard-line h3 {
+  font-family: var(--font-display), 'Outfit', system-ui, sans-serif;
+  letter-spacing: -0.03em;
+}
+
+.gl-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.35rem;
+  background: var(--gl-indigo);
+  color: #fff;
+  font-weight: 600;
+  border: 2px solid var(--gl-indigo);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.gl-btn-primary:hover {
+  background: #4338ca;
+  border-color: #4338ca;
+  transform: translateY(-1px);
+}
+
+.gl-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.35rem;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  border: 2px solid currentColor;
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.gl-btn-ghost:hover {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.gl-link {
+  color: var(--gl-indigo);
+  text-decoration: none;
+}
+
+.gl-link:hover {
+  text-decoration: underline;
+}
+
+.gl-band-indigo {
+  background: var(--gl-indigo);
+  color: #fff;
+}
+
+.gl-band-black {
+  background: #000;
+  color: #fff;
+}
+
+.gl-band-slate {
+  background: var(--gl-slate);
+  color: #fff;
+}
+
+@keyframes gl-line-draw {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.gl-line-animate {
+  transform-origin: left center;
+  animation: gl-line-draw 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes gl-rise {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.gl-rise {
+  animation: gl-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gl-rise-delay-1 { animation-delay: 0.12s; }
+.gl-rise-delay-2 { animation-delay: 0.24s; }
+.gl-rise-delay-3 { animation-delay: 0.36s; }

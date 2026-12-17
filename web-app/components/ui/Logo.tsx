@@ -1,83 +1,79 @@
 import React from 'react';
+import Image from 'next/image';
+
+export type LogoVariant = 'icon' | 'wordmark' | 'horizontal' | 'stacked';
+export type LogoColor = 'black' | 'white' | 'indigo';
+export type LogoSize = 'sm' | 'md' | 'lg' | 'xl' | 'hero';
 
 interface LogoProps {
   className?: string;
-  size?: 'sm' | 'md' | 'lg';
-  showTagline?: boolean;
+  size?: LogoSize;
+  variant?: LogoVariant;
+  color?: LogoColor;
+  priority?: boolean;
 }
 
-export function Logo({ className = '', size = 'md', showTagline = false }: LogoProps) {
-  const iconSizes = {
-    sm: 'w-7 h-7',
-    md: 'w-9 h-9',
-    lg: 'w-12 h-12',
-  };
+const FILE: Record<LogoVariant, string> = {
+  icon: 'icon.png',
+  wordmark: 'wordmark.png',
+  horizontal: 'logo-horizontal.png',
+  stacked: 'logo-stacked.png',
+};
 
-  const textSizes = {
-    sm: 'text-base',
-    md: 'text-xl',
-    lg: 'text-2xl',
-  };
+const SIZE_MAP: Record<
+  LogoVariant,
+  Record<LogoSize, { width: number; height: number; className: string }>
+> = {
+  icon: {
+    sm: { width: 28, height: 28, className: 'h-7 w-7' },
+    md: { width: 36, height: 36, className: 'h-9 w-9' },
+    lg: { width: 48, height: 48, className: 'h-12 w-12' },
+    xl: { width: 72, height: 72, className: 'h-[4.5rem] w-[4.5rem]' },
+    hero: { width: 120, height: 120, className: 'h-[7.5rem] w-[7.5rem]' },
+  },
+  wordmark: {
+    sm: { width: 140, height: 36, className: 'h-7 w-auto' },
+    md: { width: 180, height: 46, className: 'h-9 w-auto' },
+    lg: { width: 240, height: 62, className: 'h-12 w-auto' },
+    xl: { width: 360, height: 90, className: 'h-16 w-auto' },
+    hero: { width: 520, height: 130, className: 'h-24 w-auto sm:h-28' },
+  },
+  horizontal: {
+    sm: { width: 150, height: 36, className: 'h-8 w-auto' },
+    md: { width: 190, height: 46, className: 'h-10 w-auto' },
+    lg: { width: 260, height: 62, className: 'h-12 w-auto' },
+    xl: { width: 360, height: 86, className: 'h-16 w-auto' },
+    hero: { width: 480, height: 114, className: 'h-20 w-auto sm:h-24' },
+  },
+  stacked: {
+    sm: { width: 100, height: 100, className: 'h-20 w-auto' },
+    md: { width: 140, height: 140, className: 'h-28 w-auto' },
+    lg: { width: 200, height: 200, className: 'h-40 w-auto' },
+    xl: { width: 280, height: 280, className: 'h-52 w-auto' },
+    hero: { width: 360, height: 360, className: 'h-64 w-auto' },
+  },
+};
+
+export function Logo({
+  className = '',
+  size = 'md',
+  variant = 'horizontal',
+  color = 'black',
+  priority = false,
+}: LogoProps) {
+  const dims = SIZE_MAP[variant][size];
+  const src = `/brand/${color}/${FILE[variant]}`;
 
   return (
-    <div className={`flex items-center gap-3 select-none ${className}`}>
-      {/* Automotive Safety Shield Motif with Road & Radar Geometry */}
-      <div 
-        className={`relative ${iconSizes[size]} rounded-xl flex items-center justify-center p-1.5 transition-all duration-300 tactile-raised-sm`}
-        style={{
-          background: 'linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-secondary) 100%)',
-        }}
-      >
-        <svg 
-          viewBox="0 0 40 40" 
-          fill="none" 
-          xmlns="http://www.w3.org/2000/svg"
-          className="w-full h-full drop-shadow-sm"
-        >
-          {/* Shield Boundary */}
-          <path 
-            d="M20 4L7 9V19C7 27.5 12.5 35 20 37C27.5 35 33 27.5 33 19V9L20 4Z" 
-            stroke="var(--primary-blue)" 
-            strokeWidth="2.5" 
-            strokeLinecap="round" 
-            strokeLinejoin="round" 
-          />
-          {/* Road Perspective Curves */}
-          <path 
-            d="M13 28L18 16M27 28L22 16" 
-            stroke="var(--deep-navy)" 
-            strokeWidth="2" 
-            strokeLinecap="round" 
-            className="dark:stroke-gray-300"
-          />
-          {/* Center Lane Markings */}
-          <path 
-            d="M20 18V21M20 25V28" 
-            stroke="var(--warning-amber)" 
-            strokeWidth="1.8" 
-            strokeLinecap="round" 
-          />
-          {/* AI Radar Center Point */}
-          <circle cx="20" cy="13" r="2.5" fill="var(--safety-mint)" />
-          <circle cx="20" cy="13" r="4.5" stroke="var(--safety-mint)" strokeWidth="1" strokeDasharray="2 2" opacity="0.8" />
-        </svg>
-      </div>
-
-      <div className="flex flex-col">
-        <div className="flex items-center gap-1.5 leading-none">
-          <span className={`font-bold tracking-tight text-[var(--text-primary)] ${textSizes[size]}`}>
-            DriveGuard
-          </span>
-          <span className="text-[10px] font-mono font-bold tracking-wider px-1.5 py-0.5 rounded-sm bg-[var(--primary-blue)] text-white shadow-sm">
-            AI
-          </span>
-        </div>
-        {showTagline && (
-          <span className="text-[10px] font-mono tracking-widest text-[var(--text-secondary)] uppercase mt-0.5">
-            Stay Alert. Stay Protected.
-          </span>
-        )}
-      </div>
-    </div>
+    <span className={`inline-flex items-center select-none ${className}`}>
+      <Image
+        src={src}
+        alt="DriveGuard AI"
+        width={dims.width}
+        height={dims.height}
+        className={`${dims.className} object-contain`}
+        priority={priority}
+      />
+    </span>
   );
 }

@@ -1,15 +1,17 @@
 'use client';
 
 import React, { useState } from 'react';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { Shield, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { useSuperadminAuth } from '@/lib/superadminAuthContext';
+import { SaBusyLabel } from '../components/SaModal';
 
 export default function SuperadminLoginPage() {
   const { login } = useSuperadminAuth();
   const router = useRouter();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState('superadmin@driveguard.ai');
+  const [password, setPassword] = useState('PlatformRoot2026!');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -34,22 +36,35 @@ export default function SuperadminLoginPage() {
 
   return (
     <div className="sa-login">
+      <div className="sa-login-watermark" aria-hidden>
+        <Image src="/brand/white/icon.png" alt="" width={420} height={420} priority />
+      </div>
+
       <div className="sa-login-card">
-        <div className="sa-brand-kicker" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <Shield size={14} />
-          Restricted Access
-        </div>
-        <h1>Platform Control</h1>
+        <Image
+          src="/brand/white/logo-horizontal.png"
+          alt="DriveGuard AI"
+          width={220}
+          height={40}
+          className="sa-login-logo"
+          priority
+        />
+        <p className="sa-brand-kicker" style={{ margin: 0 }}>
+          Restricted · Platform operators
+        </p>
+        <h1>Control Plane</h1>
         <p className="sa-sub">
           Superadmin console for tenant governance, billing verification, and AI engine control.
-          This portal is isolated from fleet and driver accounts.
+          Isolated from fleet and driver accounts.
         </p>
 
-        {error && <div className="sa-error" style={{ marginBottom: 12 }}>{error}</div>}
+        {error ? <div className="sa-error" style={{ marginBottom: 12 }} role="alert">{error}</div> : null}
 
         <form onSubmit={onSubmit}>
           <div className="sa-field">
-            <label className="sa-label" htmlFor="sa-email">Platform email</label>
+            <label className="sa-label" htmlFor="sa-email">
+              Platform email
+            </label>
             <input
               id="sa-email"
               className="sa-input"
@@ -57,13 +72,16 @@ export default function SuperadminLoginPage() {
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="superadmin@driveguard.ai"
+              placeholder="you@company.com"
               required
+              disabled={loading}
             />
           </div>
 
           <div className="sa-field">
-            <label className="sa-label" htmlFor="sa-password">Access key</label>
+            <label className="sa-label" htmlFor="sa-password">
+              Password
+            </label>
             <div style={{ position: 'relative' }}>
               <input
                 id="sa-password"
@@ -74,6 +92,7 @@ export default function SuperadminLoginPage() {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
                 required
+                disabled={loading}
                 style={{ paddingRight: 42 }}
               />
               <button
@@ -89,28 +108,32 @@ export default function SuperadminLoginPage() {
                   border: 'none',
                 }}
               >
-                {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showPassword ? <EyeOff size={14} aria-hidden /> : <Eye size={14} aria-hidden />}
               </button>
             </div>
           </div>
 
           <button
             type="submit"
-            className="sa-btn sa-btn-primary"
+            className={`sa-btn sa-btn-primary${loading ? ' sa-btn-busy' : ''}`}
             disabled={loading}
             style={{ width: '100%', marginTop: 8, padding: '0.8rem' }}
           >
-            {loading ? 'Authenticating…' : (
-              <>
-                Enter Control Plane
-                <ArrowRight size={15} />
-              </>
-            )}
+            <SaBusyLabel
+              busy={loading}
+              idle={
+                <>
+                  Enter Control Plane
+                  <ArrowRight size={15} aria-hidden />
+                </>
+              }
+              busyText="Authenticating…"
+            />
           </button>
         </form>
 
         <p className="sa-muted" style={{ marginTop: 16, marginBottom: 0 }}>
-          Fleet Managers and Drivers must use the standard web login. Mobile apps do not include
+          Fleet managers and drivers use the standard web login. Mobile apps do not include
           Superadmin access.
         </p>
       </div>

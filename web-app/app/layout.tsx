@@ -1,17 +1,15 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { ThemeProvider } from '@/lib/themeContext';
-import { AuthProvider } from '@/lib/authContext';
-import { Antonio, Manrope, JetBrains_Mono } from 'next/font/google';
+import { Outfit, Instrument_Sans, JetBrains_Mono } from 'next/font/google';
 
-const antonio = Antonio({
+const outfit = Outfit({
   subsets: ['latin'],
-  weight: ['300', '400', '500', '600', '700'],
-  variable: '--font-antonio',
+  variable: '--font-display',
   display: 'swap',
 });
 
-const manrope = Manrope({
+const instrumentSans = Instrument_Sans({
   subsets: ['latin'],
   variable: '--font-sans',
   display: 'swap',
@@ -24,8 +22,16 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'DriveGuard AI — Intelligent Driver Safety Monitoring Platform',
-  description: 'Automotive-grade AI platform monitoring driver fatigue, attention, and in-cabin threat candidates in real time.',
+  title: {
+    default: 'DriveGuard AI — Driver Safety Monitoring',
+    template: '%s · DriveGuard AI',
+  },
+  description:
+    'Mobile-first AI driver safety for personal drivers and fleet managers. Fatigue, distraction, and cabin risk monitoring — download the DriveGuard app.',
+  icons: {
+    icon: '/favicon.png',
+    apple: '/apple-touch-icon.png',
+  },
 };
 
 export default function RootLayout({
@@ -34,19 +40,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html 
-      lang="en" 
+    <html
+      lang="en"
       suppressHydrationWarning
-      className={`${antonio.variable} ${manrope.variable} ${jetbrainsMono.variable}`}
+      className={`${outfit.variable} ${instrumentSans.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen flex flex-col font-sans">
-        <ThemeProvider>
-          <AuthProvider>
-            {children}
-          </AuthProvider>
-        </ThemeProvider>
+        <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>
   );
 }
-

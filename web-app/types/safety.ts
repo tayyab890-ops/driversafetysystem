@@ -83,7 +83,8 @@ export interface WeaponDetectionMetrics {
   severity: AlertSeverity;
   status?: string;
   available?: boolean;
-  isSimulation?: boolean;
+  isSimulation?: boolean; // Always false in production path — real YOLO only
+  modelInfo?: string | null;
 }
 
 export interface MonitoringMetrics {

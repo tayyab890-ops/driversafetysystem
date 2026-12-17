@@ -51,11 +51,29 @@ export function SuperadminAuthProvider({ children }: { children: React.ReactNode
     restore();
   }, [restore]);
 
+  useEffect(() => {
+    const onCleared = () => {
+      setUser(null);
+      setError(null);
+      if (typeof window !== 'undefined' && !window.location.pathname.includes('/superadmin/login')) {
+        router.replace('/superadmin/login');
+      }
+    };
+    window.addEventListener('dg-sa-session-cleared', onCleared);
+    return () => window.removeEventListener('dg-sa-session-cleared', onCleared);
+  }, [router]);
+
   const login = useCallback(async (email: string, password: string) => {
     setError(null);
-    const res = await superadminApi.login(email.trim(), password);
-    setUser(res.user);
-    return res.user;
+    try {
+      const res = await superadminApi.login(email.trim(), password);
+      setUser(res.user);
+      return res.user;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Authentication failed';
+      setError(msg);
+      throw err;
+    }
   }, []);
 
   const logout = useCallback(async () => {

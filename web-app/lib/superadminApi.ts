@@ -42,6 +42,7 @@ class SuperadminApiClient {
     if (typeof window === 'undefined') return;
     localStorage.removeItem('dg_sa_access_token');
     localStorage.removeItem('dg_sa_user');
+    window.dispatchEvent(new CustomEvent('dg-sa-session-cleared'));
   }
 
   public hasToken(): boolean {
@@ -154,6 +155,13 @@ class SuperadminApiClient {
     return user;
   }
 
+  public changePassword(current_password: string, new_password: string) {
+    return this.request<{ message: string }>('/api/superadmin/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    });
+  }
+
   public getDashboard() {
     return this.request<Record<string, unknown>>('/api/superadmin/dashboard');
   }
@@ -182,6 +190,13 @@ class SuperadminApiClient {
     });
   }
 
+  public deleteOrganization(id: string) {
+    return this.request<{ deleted: boolean; id: string; membersDetached?: number }>(
+      `/api/superadmin/organizations/${id}`,
+      { method: 'DELETE' },
+    );
+  }
+
   public listUsers(params: Record<string, string | number | boolean | undefined> = {}) {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -195,6 +210,10 @@ class SuperadminApiClient {
     }>(`/api/superadmin/users?${q.toString()}`);
   }
 
+  public getUser(id: string) {
+    return this.request<Record<string, unknown>>(`/api/superadmin/users/${id}`);
+  }
+
   public patchUser(id: string, body: Record<string, unknown>) {
     return this.request<Record<string, unknown>>(`/api/superadmin/users/${id}`, {
       method: 'PATCH',
@@ -202,14 +221,30 @@ class SuperadminApiClient {
     });
   }
 
-  public resetUserPassword(id: string, temporary_password?: string) {
-    return this.request<{ id: string; temporaryPassword: string; mustChangePassword: boolean }>(
-      `/api/superadmin/users/${id}/reset-password`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ temporary_password: temporary_password || null }),
-      }
-    );
+  public deleteUser(id: string) {
+    return this.request<{ deleted: boolean; id: string }>(`/api/superadmin/users/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  public resetUserPassword(
+    id: string,
+    opts: { temporary_password?: string; send_email?: boolean } = {},
+  ) {
+    return this.request<{
+      id: string;
+      temporaryPassword: string;
+      mustChangePassword: boolean;
+      emailSent?: boolean;
+      emailMode?: string;
+      emailStatus?: string;
+    }>(`/api/superadmin/users/${id}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({
+        temporary_password: opts.temporary_password || null,
+        send_email: Boolean(opts.send_email),
+      }),
+    });
   }
 
   public listInvoices(params: Record<string, string | number | undefined> = {}) {
