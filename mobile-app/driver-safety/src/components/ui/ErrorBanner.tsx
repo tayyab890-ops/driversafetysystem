@@ -79,9 +79,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.sm,
     padding: Spacing.md,
-    borderRadius: Radii.md,
+    borderRadius: Radii.lg,
     borderWidth: 1,
-    borderLeftWidth: 4,
+    borderLeftWidth: 3,
   },
   icon: {
     marginTop: 1,

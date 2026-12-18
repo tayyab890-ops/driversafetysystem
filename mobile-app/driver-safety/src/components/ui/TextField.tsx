@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
 import { Fonts, Radii, Spacing, TouchTargets, Typography } from '../../theme/tokens';
@@ -8,8 +8,9 @@ interface TextFieldProps extends TextInputProps {
   error?: string;
 }
 
-export function TextField({ label, error, style, ...rest }: TextFieldProps) {
+export function TextField({ label, error, style, onFocus, onBlur, ...rest }: TextFieldProps) {
   const { palette } = useCalmTheme();
+  const [focused, setFocused] = useState(false);
 
   return (
     <View style={styles.wrapper}>
@@ -19,12 +20,33 @@ export function TextField({ label, error, style, ...rest }: TextFieldProps) {
       <TextInput
         placeholderTextColor={palette.textSecondary}
         accessibilityLabel={label}
+        onFocus={(e) => {
+          setFocused(true);
+          onFocus?.(e);
+        }}
+        onBlur={(e) => {
+          setFocused(false);
+          onBlur?.(e);
+        }}
         style={[
           styles.input,
           {
-            backgroundColor: palette.bgCanvas,
-            borderColor: error ? palette.statusCritical : palette.borderHairline,
+            backgroundColor: palette.mode === 'day' ? 'rgba(255,255,255,0.92)' : palette.bgElevated,
+            borderColor: error
+              ? palette.statusCritical
+              : focused
+                ? 'rgba(79, 70, 229, 0.55)'
+                : palette.borderHairline,
             color: palette.textPrimary,
+            ...(focused && !error
+              ? {
+                  shadowColor: palette.accentPrimary,
+                  shadowOffset: { width: 0, height: 0 },
+                  shadowOpacity: 0.2,
+                  shadowRadius: 6,
+                  elevation: 2,
+                }
+              : null),
           },
           style,
         ]}

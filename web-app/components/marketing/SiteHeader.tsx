@@ -20,8 +20,8 @@ export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
 
   // White logo/nav only over the dark landing hero. Inner pages are light from the top.
-  const isHome = pathname === '/';
-  const onDarkHero = isHome && !scrolled;
+  const isHome = pathname === '';
+  const onDarkHero = !isHome && !scrolled;
   // Drawer sits on white — always use dark link chrome while open.
   const lightChrome = !onDarkHero || open;
 
@@ -53,7 +53,9 @@ export function SiteHeader() {
   return (
     <header
       className={`fixed w-full top-0 z-50 border-b transition-[height,background-color,border-color] duration-300 backdrop-blur-md ${
-        lightChrome ? 'border-black/10 bg-white/80' : 'border-transparent bg-transparent'
+        lightChrome
+          ? 'border-black/8 bg-white/75 shadow-[0_8px_30px_-18px_rgba(15,23,42,0.35)]'
+          : 'border-transparent bg-transparent'
       }`}
     >
       <div
@@ -87,7 +89,9 @@ export function SiteHeader() {
           <button
             type="button"
             aria-label={open ? 'Close menu' : 'Open menu'}
-            className={`p-2.5 border-2 ${lightChrome ? 'border-black text-black' : 'border-white text-white'}`}
+            className={`p-2.5 rounded-xl ring-1 ${
+              lightChrome ? 'ring-black/15 text-black bg-white/70' : 'ring-white/25 text-white bg-white/5'
+            }`}
             onClick={() => setOpen((v) => !v)}
           >
             {open ? <X size={18} /> : <Menu size={18} />}
@@ -96,7 +100,7 @@ export function SiteHeader() {
       </div>
 
       {open ? (
-        <div className="lg:hidden border-t-2 border-black bg-white px-4 py-5 space-y-1">
+        <div className="lg:hidden border-t border-black/8 bg-white/95 backdrop-blur-md px-4 py-5 space-y-1">
           <div className="pb-4">
             <Logo variant="horizontal" color="black" size="md" />
           </div>

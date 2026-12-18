@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
@@ -67,12 +68,12 @@ export default function VerifyEmailScreen() {
 
   return (
     <ScreenContainer>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Verify email</Text>
-        <Text style={[styles.sub, { color: palette.textSecondary }]} numberOfLines={2}>
+      <NightHeroPanel tone="dusk" contentStyle={styles.header}>
+        <Text style={styles.title}>Verify email</Text>
+        <Text style={styles.sub} numberOfLines={2}>
           Code sent to {email || 'your inbox'}
         </Text>
-      </View>
+      </NightHeroPanel>
 
       {error ? <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} /> : null}
 
@@ -102,13 +103,14 @@ export default function VerifyEmailScreen() {
 const styles = StyleSheet.create({
   header: {
     gap: Spacing.xs,
-    paddingTop: Spacing.sm,
   },
   title: {
+    color: '#FFFFFF',
     ...Type.titleLg,
   },
   sub: {
     ...Type.bodySm,
+    color: 'rgba(255,255,255,0.72)',
   },
   card: {
     gap: Spacing.md,

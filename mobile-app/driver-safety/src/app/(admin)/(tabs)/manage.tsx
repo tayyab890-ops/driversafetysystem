@@ -5,6 +5,7 @@ import { LegalLinks } from '../../../components/brand/LegalLinks';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
@@ -67,19 +68,19 @@ export default function AdminManageScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadDrivers()}>
-      <View style={styles.headerRow}>
-        <View style={[styles.headerText, { minWidth: 0 }]}>
-          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+      <NightHeroPanel tone="dusk" contentStyle={styles.headerRow}>
+        <View style={[styles.headerText, { minWidth: 0, flex: 1 }]}>
+          <Text style={styles.titleHero} numberOfLines={1}>
             Manage
           </Text>
           {session?.account.organizationName ? (
-            <Text style={[styles.caption, { color: palette.textSecondary }]} numberOfLines={1}>
+            <Text style={styles.captionHero} numberOfLines={1}>
               {session.account.organizationName}
             </Text>
           ) : null}
         </View>
         <ActionButton label="Add" onPress={() => router.push('/(admin)/enroll-driver')} />
-      </View>
+      </NightHeroPanel>
 
       {plan ? (
         <SurfaceCard style={styles.card}>
@@ -205,6 +206,14 @@ const styles = StyleSheet.create({
   },
   title: {
     ...Type.titleLg,
+  },
+  titleHero: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
+  captionHero: {
+    fontSize: Typography.caption,
+    color: 'rgba(255,255,255,0.72)',
   },
   card: {
     gap: Spacing.md,

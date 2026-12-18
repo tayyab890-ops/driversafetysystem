@@ -7,8 +7,10 @@ export interface ThemePalette {
   textPrimary: string;
   textSecondary: string;
   accentPrimary: string;
+  accentDeep: string;
   accentText: string;
   ink: string;
+  mistWash: string;
   statusSafe: string;
   statusSafeBg: string;
   statusCaution: string;
@@ -17,17 +19,20 @@ export interface ThemePalette {
   statusCriticalBg: string;
 }
 
+/** Cabin-night marketing language — soft surfaces, indigo instrument light. */
 export const DAY_PALETTE: ThemePalette = {
   mode: 'day',
   bgCanvas: '#FFFFFF',
   bgSurface: '#FFFFFF',
-  bgElevated: '#F4F4F5',
-  borderHairline: '#000000',
-  textPrimary: '#000000',
-  textSecondary: '#3F3F46',
+  bgElevated: '#F4F4F8',
+  borderHairline: 'rgba(15, 23, 42, 0.10)',
+  textPrimary: '#0B1020',
+  textSecondary: 'rgba(15, 23, 42, 0.58)',
   accentPrimary: '#4F46E5',
+  accentDeep: '#312E81',
   accentText: '#FFFFFF',
-  ink: '#000000',
+  ink: '#0B1020',
+  mistWash: 'rgba(79, 70, 229, 0.08)',
   statusSafe: '#137A4B',
   statusSafeBg: '#E6F5ED',
   statusCaution: '#B45309',
@@ -39,14 +44,16 @@ export const DAY_PALETTE: ThemePalette = {
 export const NIGHT_PALETTE: ThemePalette = {
   mode: 'night',
   bgCanvas: '#0F172A',
-  bgSurface: '#0F172A',
+  bgSurface: '#111827',
   bgElevated: '#1E293B',
-  borderHairline: '#FFFFFF',
+  borderHairline: 'rgba(255, 255, 255, 0.14)',
   textPrimary: '#FFFFFF',
-  textSecondary: '#CBD5E1',
+  textSecondary: 'rgba(226, 232, 240, 0.72)',
   accentPrimary: '#4F46E5',
+  accentDeep: '#312E81',
   accentText: '#FFFFFF',
   ink: '#FFFFFF',
+  mistWash: 'rgba(79, 70, 229, 0.18)',
   statusSafe: '#34D399',
   statusSafeBg: '#052E1C',
   statusCaution: '#FBBF24',
@@ -60,12 +67,14 @@ export const DRIVE_OLED_PALETTE: ThemePalette = {
   bgCanvas: '#000000',
   bgSurface: '#000000',
   bgElevated: '#111111',
-  borderHairline: '#FFFFFF',
+  borderHairline: 'rgba(255, 255, 255, 0.16)',
   textPrimary: '#FFFFFF',
-  textSecondary: '#D4D4D8',
+  textSecondary: 'rgba(212, 212, 216, 0.78)',
   accentPrimary: '#4F46E5',
+  accentDeep: '#312E81',
   accentText: '#FFFFFF',
   ink: '#FFFFFF',
+  mistWash: 'rgba(79, 70, 229, 0.22)',
   statusSafe: '#34D399',
   statusSafeBg: '#052E1C',
   statusCaution: '#FBBF24',
@@ -83,10 +92,11 @@ export const Spacing = {
   xxl: 32,
 } as const;
 
+/** Soft marketing radii — no sharp 2px boxes */
 export const Radii = {
-  sm: 2,
-  md: 2,
-  lg: 2,
+  sm: 10,
+  md: 14,
+  lg: 20,
   full: 999,
 } as const;
 
@@ -126,3 +136,27 @@ export const TouchTargets = {
   standardMinHeight: 48,
   driveMinHeight: 60,
 } as const;
+
+/** Soft day card shadow (iOS/Android StyleSheet) */
+export const SurfaceShadow = {
+  day: {
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.08,
+    shadowRadius: 20,
+    elevation: 3,
+  },
+  night: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.35,
+    shadowRadius: 22,
+    elevation: 4,
+  },
+} as const;
+
+/** Night hero gradient stops — matches marketing gl-band-night */
+export const NightHeroColors = {
+  night: ['#000000', '#0F172A', '#4F46E5'] as const,
+  dusk: ['#020617', '#0F172A', '#1E1B4B'] as const,
+};

@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -81,8 +82,8 @@ export default function AdminAlertsScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadAlerts()}>
-      <View style={styles.headerRow}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Alert Triage</Text>
+      <NightHeroPanel tone="dusk" contentStyle={styles.headerRow}>
+        <Text style={styles.titleHero}>Alert Triage</Text>
         <ActionButton
           label="Export CSV"
           variant="secondary"
@@ -90,7 +91,7 @@ export default function AdminAlertsScreen() {
           disabled={visible.length === 0}
           onPress={() => void handleExportCsv()}
         />
-      </View>
+      </NightHeroPanel>
 
       {error ? (
         <ErrorBanner message={error} tone="error" onRetry={() => void loadAlerts()} />
@@ -198,6 +199,12 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  titleHero: {
+    fontSize: Typography.titleLg,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    flex: 1,
   },
   filterCard: {
     gap: Spacing.md,

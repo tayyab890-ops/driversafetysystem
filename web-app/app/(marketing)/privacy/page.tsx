@@ -1,9 +1,8 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
 import { LegalToc } from '@/components/marketing/LegalToc';
-import { GuardLine } from '@/components/marketing/GuardLine';
+import { PageHero } from '@/components/marketing/PageHero';
 
 export const metadata: Metadata = {
   title: 'Privacy Policy',
@@ -31,40 +30,37 @@ const TOC = [
 
 export default function PrivacyPage() {
   return (
-    <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
-      <div
-        className="pointer-events-none absolute top-24 right-4 opacity-[0.04] hidden lg:block"
-        aria-hidden
-      >
-        <Image src="/brand/indigo/icon.png" alt="" width={280} height={280} className="object-contain" />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 relative">
-        <aside className="lg:col-span-3">
-          <div className="lg:sticky lg:top-24">
-            <LegalToc items={TOC} />
-          </div>
-        </aside>
-
-        <article className="lg:col-span-8 lg:col-start-5 space-y-10 max-w-2xl">
-          <header className="space-y-4 border-b-2 border-black pb-8">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--gl-indigo)] font-semibold">
-              Legal
-            </p>
-            <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-black">
-              Privacy Policy
-            </h1>
-            <GuardLine tone="indigo" />
-            <p className="text-sm text-black/45">Last updated: December 17, 2026</p>
-            <p className="text-xs text-black/50 border-l-4 border-[var(--gl-indigo)] pl-4">
-              Marked for lawyer review before public launch.
-            </p>
-            <p className="text-black/60 leading-relaxed">
+    <>
+      <PageHero
+        eyebrow="Legal"
+        title="Privacy Policy"
+        lede={
+          <>
+            <p className="text-white/50 text-sm mb-3">Last updated: December 17, 2026</p>
+            <p>
               This Privacy Policy explains how DriveGuard AI (“we”, “us”) collects, uses, shares, and
               protects information when you use our website, mobile apps, and related services (the
               “Service”).
             </p>
-          </header>
+          </>
+        }
+        tone="dusk"
+      />
+
+      <section className="gl-band-mist py-14 sm:py-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="gl-surface-muted px-5 py-4 mb-10 text-xs text-black/55">
+            Marked for lawyer review before public launch.
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 relative">
+            <aside className="lg:col-span-3">
+              <div className="lg:sticky lg:top-24">
+                <LegalToc items={TOC} />
+              </div>
+            </aside>
+
+            <article className="lg:col-span-8 lg:col-start-5 space-y-10 max-w-2xl">
 
           <Section id="controller" title="1. Who we are">
             DriveGuard AI operates a mobile-first driver safety platform. For privacy questions, use the{' '}
@@ -191,9 +187,11 @@ export default function PrivacyPage() {
             </Link>
             .
           </Section>
-        </article>
-      </div>
-    </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
 

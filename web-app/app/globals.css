@@ -1538,14 +1538,31 @@ h1, h2, h3, .font-display {
 
 
 /* ========== Guard Line marketing theme ========== */
+/* Cabin-night: black + white, indigo as instrument light. Soft radii, no hard outlines. */
 .guard-line {
   --gl-indigo: #4F46E5;
+  --gl-indigo-deep: #312E81;
   --gl-black: #000000;
   --gl-white: #FFFFFF;
   --gl-slate: #0F172A;
+  --gl-ink: #0B1020;
+  --gl-muted: rgba(15, 23, 42, 0.58);
+  --gl-radius: 1.25rem;
+  --gl-radius-sm: 0.875rem;
+  --gl-radius-pill: 999px;
+  --gl-hero-gradient:
+    radial-gradient(ellipse 70% 60% at 85% 20%, rgba(79, 70, 229, 0.55), transparent 55%),
+    linear-gradient(135deg, #000 0%, #0F172A 55%, #4F46E5 140%);
+  --gl-dusk-gradient:
+    radial-gradient(ellipse 80% 70% at 10% 100%, rgba(79, 70, 229, 0.35), transparent 50%),
+    linear-gradient(160deg, #020617 0%, #0F172A 45%, #1E1B4B 100%);
+  --gl-mist-gradient:
+    radial-gradient(ellipse 55% 45% at 100% 0%, rgba(79, 70, 229, 0.12), transparent 55%),
+    radial-gradient(ellipse 40% 35% at 0% 100%, rgba(79, 70, 229, 0.06), transparent 50%),
+    #FFFFFF;
   --font-accent: var(--font-display);
   color: var(--gl-black);
-  background: var(--gl-white);
+  background: var(--gl-mist-gradient);
   font-family: var(--font-sans), 'Instrument Sans', system-ui, sans-serif;
 }
 
@@ -1562,18 +1579,20 @@ h1, h2, h3, .font-display {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 0.75rem 1.35rem;
+  padding: 0.8rem 1.4rem;
   background: var(--gl-indigo);
   color: #fff;
   font-weight: 600;
-  border: 2px solid var(--gl-indigo);
-  transition: transform 0.2s ease, background 0.2s ease;
+  border: none;
+  border-radius: var(--gl-radius-sm);
+  box-shadow: 0 10px 28px -16px rgba(79, 70, 229, 0.85);
+  transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
 .gl-btn-primary:hover {
   background: #4338ca;
-  border-color: #4338ca;
   transform: translateY(-1px);
+  box-shadow: 0 14px 32px -14px rgba(79, 70, 229, 0.9);
 }
 
 .gl-btn-ghost {
@@ -1581,17 +1600,40 @@ h1, h2, h3, .font-display {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 0.75rem 1.35rem;
-  background: transparent;
+  padding: 0.8rem 1.4rem;
+  background: rgba(255, 255, 255, 0.06);
   color: inherit;
   font-weight: 600;
-  border: 2px solid currentColor;
-  transition: transform 0.2s ease, background 0.2s ease;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: var(--gl-radius-sm);
+  backdrop-filter: blur(8px);
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
 }
 
 .gl-btn-ghost:hover {
   transform: translateY(-1px);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.gl-btn-ghost-dark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.8rem 1.4rem;
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--gl-black);
+  font-weight: 600;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: var(--gl-radius-sm);
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.gl-btn-ghost-dark:hover {
+  transform: translateY(-1px);
+  background: rgba(79, 70, 229, 0.08);
+  border-color: rgba(79, 70, 229, 0.28);
 }
 
 .gl-link {
@@ -1603,18 +1645,127 @@ h1, h2, h3, .font-display {
   text-decoration: underline;
 }
 
-.gl-band-indigo {
-  background: var(--gl-indigo);
+/* Night cabin gradient — landing hero language */
+.gl-band-night {
+  position: relative;
   color: #fff;
+  background: var(--gl-hero-gradient);
+  overflow: hidden;
+}
+
+.gl-band-dusk {
+  position: relative;
+  color: #fff;
+  background: var(--gl-dusk-gradient);
+  overflow: hidden;
+}
+
+.gl-band-mist {
+  position: relative;
+  background: var(--gl-mist-gradient);
+  overflow: hidden;
+}
+
+.gl-band-indigo {
+  position: relative;
+  color: #fff;
+  background:
+    radial-gradient(ellipse 70% 80% at 90% 10%, rgba(255, 255, 255, 0.14), transparent 50%),
+    linear-gradient(145deg, #312E81 0%, #4F46E5 55%, #1E1B4B 120%);
+  overflow: hidden;
 }
 
 .gl-band-black {
-  background: #000;
+  position: relative;
   color: #fff;
+  background:
+    radial-gradient(ellipse 60% 50% at 80% 0%, rgba(79, 70, 229, 0.4), transparent 55%),
+    #000;
+  overflow: hidden;
 }
 
 .gl-band-slate {
   background: var(--gl-slate);
+  color: #fff;
+}
+
+/* Soft surfaces — replace hard 2px black boxes */
+.gl-surface {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: var(--gl-radius);
+  box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.35);
+}
+
+.gl-surface-muted {
+  background: rgba(15, 23, 42, 0.03);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  border-radius: var(--gl-radius);
+}
+
+.gl-surface-dark {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--gl-radius);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 20px 48px -28px rgba(0, 0, 0, 0.55);
+}
+
+.gl-surface-indigo {
+  background:
+    radial-gradient(ellipse 80% 60% at 100% 0%, rgba(255, 255, 255, 0.16), transparent 50%),
+    linear-gradient(145deg, #4338ca 0%, #4F46E5 50%, #312E81 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--gl-radius);
+  box-shadow: 0 22px 50px -24px rgba(79, 70, 229, 0.55);
+}
+
+.gl-input {
+  width: 100%;
+  padding: 0.85rem 1rem;
+  color: var(--gl-black);
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: var(--gl-radius-sm);
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.gl-input:focus {
+  border-color: rgba(79, 70, 229, 0.55);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+
+.gl-eyebrow {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  font-weight: 600;
+  color: var(--gl-indigo);
+}
+
+.gl-eyebrow-light {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.gl-icon-btn {
+  display: inline-flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--gl-radius-sm);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  color: var(--gl-black);
+  background: rgba(255, 255, 255, 0.8);
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.gl-icon-btn:hover {
+  background: var(--gl-indigo);
+  border-color: var(--gl-indigo);
   color: #fff;
 }
 
@@ -1626,6 +1777,7 @@ h1, h2, h3, .font-display {
 .gl-line-animate {
   transform-origin: left center;
   animation: gl-line-draw 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+  border-radius: var(--gl-radius-pill);
 }
 
 @keyframes gl-rise {

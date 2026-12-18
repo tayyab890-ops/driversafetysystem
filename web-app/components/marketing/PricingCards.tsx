@@ -20,10 +20,8 @@ function Card({
 }) {
   return (
     <div
-      className={`flex flex-col gap-5 h-full p-7 sm:p-8 border-2 ${
-        highlight
-          ? 'border-[var(--gl-indigo)] bg-[var(--gl-indigo)] text-white'
-          : 'border-black bg-white text-black'
+      className={`flex flex-col gap-5 h-full p-7 sm:p-8 ${
+        highlight ? 'gl-surface-indigo' : 'gl-surface'
       }`}
     >
       <div className="space-y-2">
@@ -64,7 +62,7 @@ export function PricingCards({ variant = 'full' }: { variant?: Variant }) {
     <div className="space-y-12">
       <div id="personal" className="space-y-5 scroll-mt-28">
         <h3 className="font-display text-2xl font-bold text-black">Personal Driver</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <Card plan={PRICING.personal.free} />
           <Card plan={PRICING.personal.pro} highlight />
         </div>
@@ -72,7 +70,7 @@ export function PricingCards({ variant = 'full' }: { variant?: Variant }) {
 
       <div id="fleet" className="space-y-5 scroll-mt-28">
         <h3 className="font-display text-2xl font-bold text-black">Fleet Manager</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <Card plan={PRICING.fleet.free} />
           <Card plan={PRICING.fleet.pro} highlight />
         </div>

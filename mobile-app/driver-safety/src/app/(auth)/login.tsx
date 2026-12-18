@@ -6,6 +6,7 @@ import { GuardLine } from '../../components/brand/GuardLine';
 import { LegalLinks } from '../../components/brand/LegalLinks';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
@@ -54,14 +55,12 @@ export default function LoginScreen() {
 
   return (
     <ScreenContainer>
-      <View style={styles.header}>
-        <BrandLogo variant="stacked" width={168} />
+      <NightHeroPanel tone="night" contentStyle={styles.header}>
+        <BrandLogo variant="stacked" width={168} onDarkSurface />
         <GuardLine />
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Sign in</Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Personal, Fleet Manager, or enrolled driver.
-        </Text>
-      </View>
+        <Text style={styles.title}>Sign in</Text>
+        <Text style={styles.subtitle}>Personal, Fleet Manager, or enrolled driver.</Text>
+      </NightHeroPanel>
 
       {error ? <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} /> : null}
 
@@ -104,16 +103,16 @@ const styles = StyleSheet.create({
   header: {
     alignItems: 'center',
     gap: Spacing.md,
-    paddingTop: Spacing.md,
-    overflow: 'hidden',
   },
   title: {
     ...Type.titleLg,
     textAlign: 'center',
+    color: '#FFFFFF',
   },
   subtitle: {
     ...Type.bodySm,
     textAlign: 'center',
+    color: 'rgba(255,255,255,0.72)',
   },
   formCard: {
     gap: Spacing.md,

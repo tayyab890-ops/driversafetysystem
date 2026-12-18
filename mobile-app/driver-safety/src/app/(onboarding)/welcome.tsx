@@ -5,6 +5,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { BrandLogo } from '../../components/brand/BrandLogo';
 import { GuardLine } from '../../components/brand/GuardLine';
 import { ActionButton } from '../../components/ui/ActionButton';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { useCalmTheme } from '../../theme/ThemeProvider';
@@ -16,14 +17,14 @@ export default function OnboardingWelcome() {
 
   return (
     <ScreenContainer>
-      <View style={styles.hero}>
-        <BrandLogo variant="stacked" width={180} />
+      <NightHeroPanel tone="night" contentStyle={styles.heroContent}>
+        <BrandLogo variant="stacked" width={180} onDarkSurface />
         <GuardLine />
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Safer trips, quieter cabin</Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+        <Text style={styles.heroTitle}>Safer trips, quieter cabin</Text>
+        <Text style={styles.heroSubtitle}>
           Calm alertness monitoring for drivers and fleets.
         </Text>
-      </View>
+      </NightHeroPanel>
 
       <SurfaceCard style={styles.listCard}>
         <FeatureRow
@@ -84,17 +85,18 @@ function FeatureRow({
 }
 
 const styles = StyleSheet.create({
-  hero: {
+  heroContent: {
     alignItems: 'center',
     gap: Spacing.md,
-    paddingTop: Spacing.lg,
   },
-  title: {
+  heroTitle: {
     ...Type.titleMd,
+    color: '#FFFFFF',
     textAlign: 'center',
   },
-  subtitle: {
+  heroSubtitle: {
     ...Type.body,
+    color: 'rgba(255,255,255,0.72)',
     textAlign: 'center',
     lineHeight: 22,
   },

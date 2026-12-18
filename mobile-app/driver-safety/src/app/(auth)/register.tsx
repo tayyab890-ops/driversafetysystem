@@ -6,6 +6,7 @@ import { BrandLogo } from '../../components/brand/BrandLogo';
 import { GuardLine } from '../../components/brand/GuardLine';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
@@ -112,16 +113,14 @@ export default function RegisterScreen() {
   if (mode === 'choose') {
     return (
       <ScreenContainer>
-        <View style={styles.logoHeader}>
-          <BrandLogo variant="stacked" width={168} />
+        <NightHeroPanel tone="dusk" contentStyle={styles.logoHeader}>
+          <BrandLogo variant="stacked" width={168} onDarkSurface />
           <GuardLine />
-          <Text style={[styles.title, styles.centeredText, { color: palette.textPrimary }]}>
-            Create account
-          </Text>
-          <Text style={[styles.subtitle, styles.centeredText, { color: palette.textSecondary }]}>
+          <Text style={[styles.heroTitle, styles.centeredText]}>Create account</Text>
+          <Text style={[styles.heroSubtitle, styles.centeredText]}>
             Personal or Fleet — pick one path.
           </Text>
-        </View>
+        </NightHeroPanel>
 
         <Pressable
           onPress={() => {
@@ -259,7 +258,6 @@ const styles = StyleSheet.create({
   logoHeader: {
     alignItems: 'center',
     gap: Spacing.md,
-    paddingTop: Spacing.sm,
   },
   header: {
     gap: Spacing.md,
@@ -271,6 +269,15 @@ const styles = StyleSheet.create({
   subtitle: {
     ...Type.bodySm,
     lineHeight: 20,
+  },
+  heroTitle: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
+  heroSubtitle: {
+    ...Type.bodySm,
+    lineHeight: 20,
+    color: 'rgba(255,255,255,0.72)',
   },
   centeredText: {
     textAlign: 'center',

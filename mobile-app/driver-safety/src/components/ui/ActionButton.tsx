@@ -38,15 +38,40 @@ export function ActionButton({
   const colors = (() => {
     switch (variant) {
       case 'primary':
-        return { bg: palette.accentPrimary, fg: palette.accentText, border: palette.accentPrimary };
+        return {
+          bg: palette.accentPrimary,
+          fg: palette.accentText,
+          border: 'transparent',
+          borderWidth: 0,
+        };
       case 'safe':
-        return { bg: palette.statusSafe, fg: '#FFFFFF', border: palette.statusSafe };
+        return {
+          bg: palette.statusSafe,
+          fg: '#FFFFFF',
+          border: 'transparent',
+          borderWidth: 0,
+        };
       case 'danger':
-        return { bg: palette.statusCritical, fg: '#FFFFFF', border: palette.statusCritical };
+        return {
+          bg: palette.statusCritical,
+          fg: '#FFFFFF',
+          border: 'transparent',
+          borderWidth: 0,
+        };
       case 'secondary':
-        return { bg: palette.bgElevated, fg: palette.textPrimary, border: palette.borderHairline };
+        return {
+          bg: palette.mode === 'day' ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.06)',
+          fg: palette.textPrimary,
+          border: palette.borderHairline,
+          borderWidth: 1,
+        };
       case 'ghost':
-        return { bg: 'transparent', fg: palette.textPrimary, border: 'transparent' };
+        return {
+          bg: 'transparent',
+          fg: palette.textPrimary,
+          border: 'transparent',
+          borderWidth: 0,
+        };
     }
   })();
 
@@ -64,7 +89,17 @@ export function ActionButton({
           minHeight: largeDrive ? TouchTargets.driveMinHeight : TouchTargets.standardMinHeight,
           backgroundColor: colors.bg,
           borderColor: colors.border,
-          opacity: disabled ? 0.45 : pressed ? 0.85 : 1,
+          borderWidth: colors.borderWidth,
+          opacity: disabled ? 0.45 : pressed ? 0.88 : 1,
+          ...(variant === 'primary'
+            ? {
+                shadowColor: palette.accentPrimary,
+                shadowOffset: { width: 0, height: 8 },
+                shadowOpacity: 0.35,
+                shadowRadius: 14,
+                elevation: 4,
+              }
+            : null),
         },
         style,
       ]}
@@ -88,7 +123,6 @@ export function ActionButton({
 
 const styles = StyleSheet.create({
   base: {
-    borderWidth: 1,
     borderRadius: Radii.md,
     paddingHorizontal: Spacing.lg,
     paddingVertical: Spacing.md,

@@ -4,7 +4,7 @@ import { SiteFooter } from '@/components/marketing/SiteFooter';
 
 export default function MarketingLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="guard-line min-h-screen flex flex-col bg-white text-black">
+    <div className="guard-line min-h-screen flex flex-col text-black">
       <SiteHeader />
       <main className="flex-1">{children}</main>
       <SiteFooter />

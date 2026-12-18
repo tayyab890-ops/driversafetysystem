@@ -12,6 +12,7 @@ import {
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { HoldToConfirmButton } from '../../../components/ui/HoldToConfirmButton';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
@@ -494,12 +495,12 @@ export default function DriveModeScreen() {
   if (phase === 'pretrip') {
     return (
       <ScreenContainer>
-        <View style={styles.header}>
-          <Text style={[styles.title, { color: palette.textPrimary }]}>Pre-Trip Setup</Text>
-          <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+        <NightHeroPanel tone="night" contentStyle={styles.pretripHero}>
+          <Text style={styles.pretripHeroTitle}>Pre-Trip Setup</Text>
+          <Text style={styles.pretripHeroSubtitle}>
             Mount your camera securely, verify framing, and test audio before driving.
           </Text>
-        </View>
+        </NightHeroPanel>
 
         {isOffline ? (
           <ErrorBanner
@@ -817,6 +818,18 @@ const styles = StyleSheet.create({
     ...Type.bodySm,
     lineHeight: 20,
   },
+  pretripHero: {
+    gap: Spacing.sm,
+  },
+  pretripHeroTitle: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
+  pretripHeroSubtitle: {
+    ...Type.bodySm,
+    lineHeight: 20,
+    color: 'rgba(255,255,255,0.72)',
+  },
   previewCard: {
     padding: 0,
     overflow: 'hidden',
@@ -909,7 +922,7 @@ const styles = StyleSheet.create({
   },
   haloCard: {
     flex: 1,
-    borderWidth: 2,
+    borderWidth: 1,
     borderRadius: Radii.lg,
     padding: Spacing.xl,
     alignItems: 'center',

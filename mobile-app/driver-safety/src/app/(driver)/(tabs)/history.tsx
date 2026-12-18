@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { SimpleTrendChart } from '../../../components/ui/SimpleTrendChart';
@@ -125,7 +126,9 @@ export default function DriverHistoryScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadSegment()}>
-      <Text style={[styles.title, { color: palette.textPrimary }]}>History & Reports</Text>
+      <NightHeroPanel tone="dusk">
+        <Text style={styles.titleHero}>History & Reports</Text>
+      </NightHeroPanel>
 
       <SegmentedControl<HistorySegment>
         value={segment}
@@ -324,6 +327,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  titleHero: {
+    fontSize: Typography.titleLg,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   loadingCard: {
     alignItems: 'center',

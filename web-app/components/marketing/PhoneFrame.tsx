@@ -11,20 +11,22 @@ export function PhoneFrame({
 }) {
   const shell =
     tone === 'light'
-      ? 'bg-white border-black text-black'
+      ? 'bg-white text-black ring-1 ring-black/10'
       : tone === 'indigo'
-        ? 'bg-[var(--gl-indigo)] border-white/30 text-white'
-        : 'bg-black border-white/25 text-white';
+        ? 'bg-[var(--gl-indigo)] text-white ring-1 ring-white/20'
+        : 'bg-black text-white ring-1 ring-white/15';
 
   return (
     <div
-      className={`relative mx-auto w-[210px] sm:w-[230px] rounded-[2rem] border-[3px] ${shell} shadow-[0_24px_60px_-20px_rgba(0,0,0,0.55)] ${className}`}
+      className={`relative mx-auto w-[210px] sm:w-[230px] rounded-[2rem] ${shell} shadow-[0_28px_64px_-24px_rgba(0,0,0,0.55)] ${className}`}
     >
-      <div className="absolute top-2 left-1/2 -translate-x-1/2 h-4 w-20 rounded-full bg-black/40 z-10" />
-      <div className="aspect-[9/19] rounded-[1.65rem] overflow-hidden flex flex-col">
+      <div className="absolute top-2.5 left-1/2 -translate-x-1/2 h-4 w-20 rounded-full bg-black/35 z-10" />
+      <div className="aspect-[9/19] rounded-[2rem] overflow-hidden flex flex-col">
         <div className="flex-1 flex flex-col items-center justify-center gap-3 px-5 text-center">
           <div
-            className={`h-10 w-10 border-2 ${tone === 'light' ? 'border-black' : 'border-white'} [clip-path:polygon(20%_0,100%_0,100%_80%,80%_100%,0_100%,0_20%)]`}
+            className={`h-10 w-10 rounded-xl ${
+              tone === 'light' ? 'bg-black/8 ring-1 ring-black/15' : 'bg-white/12 ring-1 ring-white/25'
+            }`}
             aria-hidden
           />
           <p className="text-[10px] uppercase tracking-[0.2em] opacity-70">App preview</p>

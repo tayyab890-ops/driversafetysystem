@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Radii, Spacing } from '../../theme/tokens';
+import { Radii, Spacing, SurfaceShadow } from '../../theme/tokens';
 
 interface SurfaceCardProps {
   children: React.ReactNode;
@@ -17,10 +17,13 @@ export function SurfaceCard({
   padding = Spacing.lg,
 }: SurfaceCardProps) {
   const { palette } = useCalmTheme();
+  const isDay = palette.mode === 'day';
+
   return (
     <View
       style={[
         styles.card,
+        isDay ? SurfaceShadow.day : SurfaceShadow.night,
         {
           backgroundColor: elevated ? palette.bgElevated : palette.bgSurface,
           borderColor: palette.borderHairline,

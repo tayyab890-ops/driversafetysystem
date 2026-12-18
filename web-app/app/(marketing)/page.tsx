@@ -91,15 +91,7 @@ export default function LandingPage() {
   return (
     <>
       {/* HERO */}
-      <section className="relative overflow-hidden gl-band-black">
-        <div
-          className="absolute inset-0 opacity-90"
-          style={{
-            background:
-              'radial-gradient(ellipse 70% 60% at 85% 20%, rgba(79,70,229,0.55), transparent 55%), linear-gradient(135deg, #000 0%, #0F172A 55%, #4F46E5 140%)',
-          }}
-          aria-hidden
-        />
+      <section className="relative gl-band-night">
         <Watermark mark="icon" color="white" opacity={0.05} crop="right" />
 
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 pb-16 sm:pb-24 lg:pb-28 pt-24 sm:pt-32 lg:pt-36">
@@ -132,13 +124,11 @@ export default function LandingPage() {
       </section>
 
       {/* PROBLEM */}
-      <section id="product" className="relative scroll-mt-24 bg-white py-20 sm:py-24">
+      <section id="product" className="relative scroll-mt-24 gl-band-mist py-20 sm:py-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
             <div className="lg:col-span-5 space-y-4">
-              <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--gl-indigo)] font-semibold">
-                The problem
-              </p>
+              <p className="gl-eyebrow">The problem</p>
               <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-black">
                 Attention drops. Fleets find out too late.
               </h2>
@@ -161,24 +151,19 @@ export default function LandingPage() {
 
       {/* HOW IT WORKS */}
       <section id="how-it-works" className="scroll-mt-24 gl-band-indigo py-20 sm:py-24">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6">
           <div className="max-w-xl mb-12 space-y-4">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-white/70 font-semibold">
-              How it works
-            </p>
+            <p className="gl-eyebrow gl-eyebrow-light">How it works</p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight">
               Four steps from download to protected trips.
             </h2>
             <GuardLine tone="white" />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-12">
-            {STEPS.map((step, i) => (
-              <div
-                key={step.n}
-                className={`space-y-3 ${i % 2 === 1 ? 'md:mt-10' : ''}`}
-              >
-                <p className="font-display text-5xl font-extrabold text-white/25 leading-none">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {STEPS.map((step) => (
+              <div key={step.n} className="gl-surface-dark p-7 sm:p-8 space-y-3">
+                <p className="font-display text-4xl font-extrabold text-white/30 leading-none">
                   {step.n}
                 </p>
                 <h3 className="font-display text-xl font-bold">{step.title}</h3>
@@ -190,28 +175,24 @@ export default function LandingPage() {
       </section>
 
       {/* FEATURES */}
-      <section id="features" className="scroll-mt-24 relative bg-white py-20 sm:py-24 overflow-hidden">
+      <section id="features" className="scroll-mt-24 relative gl-band-mist py-20 sm:py-24">
         <Watermark mark="icon" color="indigo" opacity={0.04} crop="left" />
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6">
           <div className="max-w-xl mb-12 space-y-4">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--gl-indigo)] font-semibold">
-              Safety modules
-            </p>
+            <p className="gl-eyebrow">Safety modules</p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-black">
               What DriveGuard actually monitors.
             </h2>
             <GuardLine tone="black" />
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
             {FEATURES.map((f) => (
               <div
                 key={f.title}
-                className={`border-2 border-black p-7 sm:p-8 ${
-                  f.wide ? 'md:col-span-7' : 'md:col-span-5'
-                }`}
+                className={`gl-surface p-7 sm:p-8 ${f.wide ? 'md:col-span-7' : 'md:col-span-5'}`}
               >
-                <div className="h-1 w-10 bg-[var(--gl-indigo)] mb-5" aria-hidden />
+                <div className="h-1 w-10 rounded-full bg-[var(--gl-indigo)] mb-5" aria-hidden />
                 <h3 className="font-display text-xl font-bold text-black mb-3">{f.title}</h3>
                 <p className="text-black/60 leading-relaxed">{f.body}</p>
               </div>
@@ -221,13 +202,11 @@ export default function LandingPage() {
       </section>
 
       {/* APP PREVIEW */}
-      <section className="relative overflow-hidden gl-band-black py-20 sm:py-24">
+      <section className="relative gl-band-night py-20 sm:py-24">
         <Watermark mark="icon" color="white" opacity={0.05} crop="right" />
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6">
           <div className="max-w-xl mb-14 space-y-4">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-white/50 font-semibold">
-              App preview
-            </p>
+            <p className="gl-eyebrow gl-eyebrow-light">App preview</p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight">
               Built for the phone in the cabin.
             </h2>
@@ -242,12 +221,10 @@ export default function LandingPage() {
       </section>
 
       {/* PRICING */}
-      <section id="pricing" className="scroll-mt-24 bg-white py-20 sm:py-24">
+      <section id="pricing" className="scroll-mt-24 gl-band-mist py-20 sm:py-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="max-w-xl mb-12 space-y-4">
-            <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--gl-indigo)] font-semibold">
-              Pricing
-            </p>
+            <p className="gl-eyebrow">Pricing</p>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-black">
               Free to start. Pro by invoice.
             </h2>
@@ -258,23 +235,21 @@ export default function LandingPage() {
       </section>
 
       {/* FAQ */}
-      <section id="faq" className="scroll-mt-24 border-t-2 border-black bg-white py-20 sm:py-24">
+      <section id="faq" className="scroll-mt-24 gl-band-mist py-20 sm:py-24 border-t border-black/5">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
             <div className="lg:col-span-4 space-y-4">
-              <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--gl-indigo)] font-semibold">
-                FAQ
-              </p>
+              <p className="gl-eyebrow">FAQ</p>
               <h2 className="font-display text-3xl font-extrabold tracking-tight text-black">
                 Straight answers.
               </h2>
             </div>
-            <div className="lg:col-span-8 divide-y-2 divide-black/10">
+            <div className="lg:col-span-8 divide-y divide-black/8">
               {FAQ.map((item) => (
                 <details key={item.q} className="group py-5">
                   <summary className="cursor-pointer list-none font-display text-lg font-bold text-black flex items-start justify-between gap-4">
                     <span>{item.q}</span>
-                    <span className="text-[var(--gl-indigo)] group-open:rotate-45 transition-transform text-2xl leading-none">
+                    <span className="text-[var(--gl-indigo)] group-open:rotate-45 transition-transform text-2xl leading-none rounded-full">
                       +
                     </span>
                   </summary>
@@ -287,21 +262,23 @@ export default function LandingPage() {
       </section>
 
       {/* DOWNLOAD CTA */}
-      <section id="download" className="scroll-mt-24 gl-band-indigo py-20 sm:py-24">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
-            <div className="lg:col-span-7 space-y-5">
-              <h2 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight">
-                Download DriveGuard AI
-              </h2>
-              <p className="text-white/80 text-lg max-w-lg leading-relaxed">
-                Personal Driver or Fleet Manager — pick your mode in the app. Store links go live
-                when listings are published; APK remains available for demos.
-              </p>
-              <GuardLine tone="white" />
-            </div>
-            <div className="lg:col-span-5">
-              <StoreButtons size="lg" />
+      <section id="download" className="scroll-mt-24 gl-band-dusk py-20 sm:py-24">
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="gl-surface-dark p-8 sm:p-12">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
+              <div className="lg:col-span-7 space-y-5">
+                <h2 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight">
+                  Download DriveGuard AI
+                </h2>
+                <p className="text-white/80 text-lg max-w-lg leading-relaxed">
+                  Personal Driver or Fleet Manager — pick your mode in the app. Store links go live
+                  when listings are published; APK remains available for demos.
+                </p>
+                <GuardLine tone="white" />
+              </div>
+              <div className="lg:col-span-5">
+                <StoreButtons size="lg" />
+              </div>
             </div>
           </div>
         </div>

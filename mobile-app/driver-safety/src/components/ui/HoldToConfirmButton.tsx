@@ -108,8 +108,8 @@ export function HoldToConfirmButton({
 const styles = StyleSheet.create({
   container: {
     minHeight: TouchTargets.driveMinHeight,
-    borderRadius: Radii.md,
-    borderWidth: 1.5,
+    borderRadius: Radii.lg,
+    borderWidth: 1,
     overflow: 'hidden',
     justifyContent: 'center',
   },

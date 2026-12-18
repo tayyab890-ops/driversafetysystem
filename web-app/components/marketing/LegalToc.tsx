@@ -11,7 +11,7 @@ export function LegalToc({
   const [open, setOpen] = useState(false);
 
   return (
-    <nav className="border-2 border-black bg-white">
+    <nav className="gl-surface overflow-hidden">
       <button
         type="button"
         className="w-full flex items-center justify-between gap-3 px-5 py-4 text-left lg:cursor-default"
@@ -28,7 +28,10 @@ export function LegalToc({
         <ul className="space-y-2 max-h-[70vh] overflow-y-auto lg:sticky lg:top-24">
           {items.map((item) => (
             <li key={item.href}>
-              <a href={item.href} className="text-sm text-[var(--gl-indigo)] hover:underline">
+              <a
+                href={item.href}
+                className="text-sm text-black/60 hover:text-[var(--gl-indigo)] transition-colors"
+              >
                 {item.label}
               </a>
             </li>

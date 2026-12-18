@@ -3,6 +3,7 @@ import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -58,7 +59,9 @@ export default function AdminLiveFleetScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadTrips()}>
-      <Text style={[styles.title, { color: palette.textPrimary }]}>Live Fleet</Text>
+      <NightHeroPanel tone="night">
+        <Text style={styles.titleHero}>Live Fleet</Text>
+      </NightHeroPanel>
 
       <SegmentedControl<FleetSegment>
         value={segment}
@@ -137,6 +140,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  titleHero: {
+    fontSize: Typography.titleLg,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   loadingCard: {
     alignItems: 'center',

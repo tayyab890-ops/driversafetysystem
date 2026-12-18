@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
@@ -51,10 +52,10 @@ export default function AdminOverviewScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadOverview()}>
-      <View style={styles.headerRow}>
-        <View style={styles.headerText}>
-          <Text style={[styles.title, { color: palette.textPrimary }]}>Fleet Overview</Text>
-          <Text style={[styles.sub, { color: palette.textSecondary }]}>
+      <NightHeroPanel tone="dusk" contentStyle={styles.headerRow}>
+        <View style={[styles.headerText, { flex: 1 }]}>
+          <Text style={styles.titleHero}>Fleet Overview</Text>
+          <Text style={styles.subHero}>
             {session?.account.organizationName ? `${session.account.organizationName} • ` : ''}
             {session?.account.name ?? 'Fleet Manager'}
           </Text>
@@ -63,7 +64,7 @@ export default function AdminOverviewScreen() {
           label={data ? `Score ${data.fleetSafetyScore}` : 'Score —'}
           tone={!data ? 'neutral' : data.fleetSafetyScore >= 85 ? 'safe' : 'caution'}
         />
-      </View>
+      </NightHeroPanel>
 
       {error ? (
         <ErrorBanner message={error} tone="error" onRetry={() => void loadOverview()} />
@@ -202,8 +203,16 @@ const styles = StyleSheet.create({
   title: {
     ...Type.titleLg,
   },
+  titleHero: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
   sub: {
     fontSize: Typography.bodySm,
+  },
+  subHero: {
+    fontSize: Typography.bodySm,
+    color: 'rgba(255,255,255,0.72)',
   },
   kpiGrid: {
     flexDirection: 'row',

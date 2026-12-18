@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LegalLinks } from '../../components/brand/LegalLinks';
 import { ActionButton } from '../../components/ui/ActionButton';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
@@ -61,12 +62,12 @@ export default function OnboardingPermissions() {
 
   return (
     <ScreenContainer>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Permissions & Privacy</Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+      <NightHeroPanel tone="dusk" contentStyle={styles.header}>
+        <Text style={styles.heroTitle}>Permissions & Privacy</Text>
+        <Text style={styles.heroSubtitle}>
           DriveGuard AI requests only the permissions required for safe in-vehicle monitoring.
         </Text>
-      </View>
+      </NightHeroPanel>
 
       <SurfaceCard style={styles.card}>
         <View style={styles.permHeader}>
@@ -162,6 +163,15 @@ export default function OnboardingPermissions() {
 const styles = StyleSheet.create({
   header: {
     gap: Spacing.xs,
+  },
+  heroTitle: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
+  heroSubtitle: {
+    ...Type.body,
+    lineHeight: 22,
+    color: 'rgba(255,255,255,0.72)',
   },
   title: {
     ...Type.titleLg,

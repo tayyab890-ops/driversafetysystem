@@ -54,7 +54,7 @@ function BadgeFace({
 
   return (
     <span
-      className={`inline-flex items-center gap-3 ${pad} bg-black text-white border border-white/25 rounded-lg min-w-[10.5rem]`}
+      className={`inline-flex items-center gap-3 ${pad} bg-black/90 text-white ring-1 ring-white/20 rounded-xl min-w-[10.5rem] shadow-[0_12px_28px_-16px_rgba(0,0,0,0.65)]`}
     >
       <Image
         src={src}

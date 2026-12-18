@@ -80,6 +80,12 @@ export function ScreenContainer({
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bgCanvas }]} edges={['top', 'left', 'right']}>
+      {palette.mode === 'day' ? (
+        <View
+          pointerEvents="none"
+          style={[styles.mistWash, { backgroundColor: palette.mistWash }]}
+        />
+      ) : null}
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -93,6 +99,15 @@ export function ScreenContainer({
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
+  },
+  mistWash: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: '70%',
+    height: 180,
+    opacity: 0.9,
+    borderBottomLeftRadius: 120,
   },
   flex: {
     flex: 1,

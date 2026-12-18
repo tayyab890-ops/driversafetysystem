@@ -47,7 +47,7 @@ const COLUMNS = [
 
 export function SiteFooter() {
   return (
-    <footer className="mt-auto relative overflow-hidden bg-black text-white">
+    <footer className="mt-auto relative overflow-hidden gl-band-dusk text-white">
       <div className="pointer-events-none absolute -right-8 bottom-0 opacity-[0.06]" aria-hidden>
         <Image
           src="/brand/white/wordmark.png"
@@ -106,12 +106,8 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="mt-14 pt-6 border-t border-white/15 flex flex-col md:flex-row gap-4 md:items-center md:justify-between text-xs text-white/45">
+        <div className="mt-14 pt-6 border-t border-white/10 flex flex-col md:flex-row gap-4 md:items-center md:justify-between text-xs text-white/45">
           <p>© 2026 DriveGuard AI. All rights reserved.</p>
-          {/* <p className="max-w-xl md:text-right leading-relaxed">
-            Marketing, legal, and platform administration only. Driver and fleet workspaces live in
-            the mobile app. App Store® and Google Play™ are trademarks of their respective owners.
-          </p> */}
         </div>
       </div>
     </footer>

@@ -17,11 +17,21 @@ const STACKED_RATIO = 875 / 1000;
 interface BrandLogoProps {
   variant?: 'stacked' | 'icon';
   width?: number;
+  /** Force light-on-dark mark (night hero panels while day theme is active). */
+  onDarkSurface?: boolean;
 }
 
-export function BrandLogo({ variant = 'stacked', width = 168 }: BrandLogoProps) {
+export function BrandLogo({ variant = 'stacked', width = 168, onDarkSurface = false }: BrandLogoProps) {
   const { isDark } = useCalmTheme();
-  const source = variant === 'stacked' ? (isDark ? STACKED.dark : STACKED.light) : isDark ? ICONS.dark : ICONS.light;
+  const useDarkAsset = onDarkSurface || isDark;
+  const source =
+    variant === 'stacked'
+      ? useDarkAsset
+        ? STACKED.dark
+        : STACKED.light
+      : useDarkAsset
+        ? ICONS.dark
+        : ICONS.light;
   const height = variant === 'stacked' ? Math.round(width * STACKED_RATIO) : width;
 
   return (

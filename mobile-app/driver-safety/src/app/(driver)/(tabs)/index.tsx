@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -71,12 +72,12 @@ export default function DriverHomeScreen() {
 
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadData()}>
-      <View style={styles.headerRow}>
-        <View style={[styles.headerText, { minWidth: 0 }]}>
-          <Text style={[styles.greeting, { color: palette.textPrimary }]} numberOfLines={1}>
+      <NightHeroPanel tone="night" contentStyle={styles.headerRow}>
+        <View style={[styles.headerText, { minWidth: 0, flex: 1 }]}>
+          <Text style={styles.greetingHero} numberOfLines={1}>
             {session?.account.name ?? 'Driver'}
           </Text>
-          <Text style={[styles.vehicleSub, { color: palette.textSecondary }]} numberOfLines={1}>
+          <Text style={styles.vehicleSubHero} numberOfLines={1}>
             {session?.account.organizationName ? `${session.account.organizationName} · ` : ''}
             {session?.account.vehicleId ? `Vehicle: ${session.account.vehicleId}` : 'No vehicle assigned'}
           </Text>
@@ -95,7 +96,7 @@ export default function DriverHomeScreen() {
             tone={plan.tier === 'pro' ? 'safe' : 'accent'}
           />
         ) : null}
-      </View>
+      </NightHeroPanel>
 
       {session?.account.mustChangePassword ? (
         <ErrorBanner
@@ -272,8 +273,16 @@ const styles = StyleSheet.create({
   greeting: {
     ...Type.titleLg,
   },
+  greetingHero: {
+    ...Type.titleLg,
+    color: '#FFFFFF',
+  },
   vehicleSub: {
     fontSize: Typography.bodySm,
+  },
+  vehicleSubHero: {
+    fontSize: Typography.bodySm,
+    color: 'rgba(255,255,255,0.72)',
   },
   loadingCard: {
     alignItems: 'center',

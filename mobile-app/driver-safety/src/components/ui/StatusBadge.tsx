@@ -21,7 +21,7 @@ export function StatusBadge({ label, tone = 'neutral' }: StatusBadgeProps) {
       case 'critical':
         return { bg: palette.statusCriticalBg, fg: palette.statusCritical };
       case 'accent':
-        return { bg: palette.bgElevated, fg: palette.textPrimary };
+        return { bg: palette.mistWash, fg: palette.accentPrimary };
       default:
         return { bg: palette.bgElevated, fg: palette.textSecondary };
     }
@@ -41,7 +41,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     paddingHorizontal: Spacing.sm + 2,
     paddingVertical: Spacing.xs + 1,
-    borderRadius: Radii.sm,
+    borderRadius: Radii.full,
   },
   text: {
     fontFamily: Fonts.bodySemiBold,

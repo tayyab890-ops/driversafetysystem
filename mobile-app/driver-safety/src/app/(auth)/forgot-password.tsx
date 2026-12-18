@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../components/ui/ActionButton';
+import { NightHeroPanel } from '../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
@@ -84,12 +85,12 @@ export default function ForgotPasswordScreen() {
 
   return (
     <ScreenContainer>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Reset password</Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+      <NightHeroPanel tone="dusk" contentStyle={styles.header}>
+        <Text style={styles.title}>Reset password</Text>
+        <Text style={styles.subtitle}>
           {step === 'request' ? 'We’ll email a 6-digit code.' : step === 'verify' ? hint : 'You can sign in now.'}
         </Text>
-      </View>
+      </NightHeroPanel>
 
       {error ? (
         <SurfaceCard style={{ backgroundColor: palette.statusCriticalBg, borderColor: palette.statusCritical }}>
@@ -149,13 +150,14 @@ export default function ForgotPasswordScreen() {
 const styles = StyleSheet.create({
   header: {
     gap: Spacing.xs,
-    paddingTop: Spacing.sm,
   },
   title: {
     ...Type.titleLg,
+    color: '#FFFFFF',
   },
   subtitle: {
     ...Type.bodySm,
+    color: 'rgba(255,255,255,0.72)',
   },
   card: {
     gap: Spacing.md,

@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 're
 import { LegalLinks } from '../../../components/brand/LegalLinks';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
+import { NightHeroPanel } from '../../../components/ui/NightHeroPanel';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { SegmentedControl } from '../../../components/ui/SegmentedControl';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
@@ -133,7 +134,9 @@ export default function DriverSettingsScreen() {
 
   return (
     <ScreenContainer>
-      <Text style={[styles.title, { color: palette.textPrimary }]}>Settings</Text>
+      <NightHeroPanel tone="dusk">
+        <Text style={styles.titleHero}>Settings</Text>
+      </NightHeroPanel>
 
       {errorMessage ? (
         <ErrorBanner
@@ -352,6 +355,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: Typography.titleLg,
     fontWeight: '700',
+  },
+  titleHero: {
+    fontSize: Typography.titleLg,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   loadingCard: {
     flexDirection: 'row',
