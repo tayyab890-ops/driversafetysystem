@@ -28,7 +28,7 @@ from backend.app.ai.drowsiness.detector import DrowsinessDetector
 from backend.app.ai.distraction.detector import DistractionDetector
 from backend.app.ai.phone_detection.detector import PhoneDetector
 from backend.app.ai.threat_detection.detector import ThreatDetector
-from backend.app.core.config import settings
+from backend.app.ai.engine_config import dev_simulation_allowed, refresh_detectors
 from backend.app.core.security import decode_access_token
 from backend.app.services.email import send_critical_alert_email
 
@@ -60,6 +60,29 @@ def _empty_phone_metrics(available: bool = False) -> Dict[str, Any]:
         "severity": "low",
         "available": available,
         "modelInfo": None,
+    }
+
+
+def _disabled_phone(available: bool = False) -> Dict[str, Any]:
+    payload = _empty_phone_metrics(available)
+    payload["status"] = "MODULE DISABLED"
+    payload["reason"] = "module_disabled"
+    return payload
+
+
+def _disabled_weapon(available: bool = False) -> Dict[str, Any]:
+    return {
+        "detected": False,
+        "objectClass": None,
+        "confidence": 0.0,
+        "requiresVerification": True,
+        "severity": "low",
+        "boundingBox": None,
+        "status": "MODULE DISABLED",
+        "available": available,
+        "isSimulation": False,
+        "modelInfo": None,
+        "reason": "module_disabled",
     }
 
 
@@ -116,6 +139,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
     had_active_drowsy_alert = False
     had_active_distract_alert = False
     had_active_phone_alert = False
+    had_active_weapon_alert = False
 
     # Session-isolated detector instances with clean calibration state
     face_processor = FaceMeshProcessor()
@@ -132,12 +156,21 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
             except json.JSONDecodeError:
                 continue
 
+            engine = refresh_detectors(
+                drowsiness_detector,
+                distraction_detector,
+                phone_detector,
+                threat_detector,
+            )
+            modules = engine.modules
+            allow_sim = dev_simulation_allowed(engine)
+
             # Command handling
             if msg.get("command") == "ping":
                 await websocket.send_json({"type": "pong"})
                 continue
 
-            if "scenario" in msg and settings.ENABLE_DEV_SIMULATION:
+            if "scenario" in msg and allow_sim:
                 active_scenario = msg["scenario"]
 
             frame_data = msg.get("frame")
@@ -156,8 +189,8 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                 # 1. Real Face Mesh Inference on threadpool
                 face_result = await asyncio.to_thread(face_processor.process_frame, img_bytes)
 
-                # 2. Simulated scenario override if explicitly enabled for dev testing
-                if settings.ENABLE_DEV_SIMULATION:
+                # 2. Simulated scenario override when the platform flag is on in development
+                if allow_sim:
                     if active_scenario == "drowsy":
                         face_result["face_detected"] = True
                         face_result["ear"] = 0.125
@@ -208,6 +241,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "status": "CABIN CLEAR",
                             "available": threat_detector.available,
                             "isSimulation": False,
+                            "modelInfo": threat_detector.model_name if threat_detector.available else None,
                         },
                     })
                     continue
@@ -221,31 +255,60 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                     roll = face_result["roll"]
                     confidence = face_result.get("confidence", 0.98)
 
-                    # Drowsiness evaluation
-                    # Returns: (status, is_drowsy[continuous], severity, is_new_alert[one-shot DB write])
-                    drowsy_status, is_drowsy, drowsy_severity, drowsy_new_alert = drowsiness_detector.evaluate(ear, mar)
-                    # Distraction evaluation
-                    # Returns: (status, is_distracted[continuous], severity, is_new_alert[one-shot DB write])
-                    distract_status, is_distracted, distract_severity, distract_new_alert = distraction_detector.evaluate(yaw, pitch)
+                    if modules["drowsinessEnabled"]:
+                        drowsy_status, is_drowsy, drowsy_severity, drowsy_new_alert = drowsiness_detector.evaluate(ear, mar)
+                    else:
+                        if had_active_drowsy_alert:
+                            had_active_drowsy_alert = False
+                            await websocket.send_json({"type": "alert_cleared", "category": "drowsiness"})
+                        drowsy_status, is_drowsy, drowsy_severity, drowsy_new_alert = (
+                            "MODULE DISABLED",
+                            False,
+                            "low",
+                            False,
+                        )
+
+                    if modules["distractionEnabled"]:
+                        distract_status, is_distracted, distract_severity, distract_new_alert = distraction_detector.evaluate(yaw, pitch)
+                    else:
+                        if had_active_distract_alert:
+                            had_active_distract_alert = False
+                            await websocket.send_json({"type": "alert_cleared", "category": "distraction"})
+                        distract_status, is_distracted, distract_severity, distract_new_alert = (
+                            "MODULE DISABLED",
+                            False,
+                            "low",
+                            False,
+                        )
 
                     head_down = distract_status in ("LOOKING DOWN", "GLANCING DOWN")
-                    # Phone YOLO (object detection — independent of head pose)
-                    phone_res = await asyncio.to_thread(
-                        phone_detector.analyze_frame,
-                        img_bytes,
-                        face_result.get("boundingBox"),
-                        head_down,
-                    )
-                    # Threat evaluation
-                    threat_scenario = active_scenario if settings.ENABLE_DEV_SIMULATION else "normal"
-                    threat_res = await asyncio.to_thread(
-                        threat_detector.analyze_frame, img_bytes, simulate_scenario=threat_scenario
-                    )
+                    if modules["phoneDetectionEnabled"]:
+                        phone_res = await asyncio.to_thread(
+                            phone_detector.analyze_frame,
+                            img_bytes,
+                            face_result.get("boundingBox"),
+                            head_down,
+                        )
+                    else:
+                        if had_active_phone_alert:
+                            had_active_phone_alert = False
+                            await websocket.send_json({"type": "alert_cleared", "category": "phone"})
+                        phone_res = _disabled_phone(phone_detector.available)
+
+                    if modules["weaponDetectionEnabled"]:
+                        threat_res = await asyncio.to_thread(threat_detector.analyze_frame, img_bytes)
+                    else:
+                        if had_active_weapon_alert:
+                            had_active_weapon_alert = False
+                            await websocket.send_json({"type": "alert_cleared", "category": "weapon"})
+                        threat_res = _disabled_weapon(threat_detector.available)
 
                     # Composite Safety Score
                     safety_score = calculate_composite_safety_score(ear, pitch, yaw, mar)
                     if phone_res.get("detected"):
                         safety_score = max(40, safety_score - (18 if phone_res.get("status") in ("ON_CALL", "TEXTING") else 12))
+                    if threat_res.get("detected"):
+                        safety_score = max(40, safety_score - 25)
 
                     # Safety State
                     if safety_score >= 88:
@@ -290,12 +353,20 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "category": "phone",
                         })
 
+                    weapon_detected = bool(threat_res.get("detected"))
+                    if had_active_weapon_alert and not weapon_detected:
+                        had_active_weapon_alert = False
+                        await websocket.send_json({
+                            "type": "alert_cleared",
+                            "category": "weapon",
+                        })
+
                     # Head Pose Direction relative to calibrated neutral
                     yaw_dev = yaw - distraction_detector.neutral_yaw
                     pitch_dev = pitch - distraction_detector.neutral_pitch
-                    if abs(yaw_dev) > 18.0:
+                    if abs(yaw_dev) > distraction_detector.yaw_deviation_threshold:
                         head_pose = "right" if yaw_dev > 0 else "left"
-                    elif pitch_dev < -15.0:
+                    elif pitch_dev < distraction_detector.pitch_down_threshold:
                         head_pose = "down"
                     elif pitch_dev > 15.0:
                         head_pose = "up"
@@ -314,7 +385,7 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         "drowsiness": {
                             "eyeState": eye_state,
                             "ear": ear,
-                            "yawnDetected": mar > 0.55,
+                            "yawnDetected": bool(modules["drowsinessEnabled"] and mar > drowsiness_detector.mar_threshold),
                             "blinkRatePerMin": face_result.get("blink_rate", 18),
                             "confidence": confidence,
                             "status": drowsy_status,
@@ -339,7 +410,8 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                             "boundingBox": threat_res.get("boundingBox"),
                             "status": threat_res.get("status", "CABIN CLEAR"),
                             "available": threat_res.get("available", False),
-                            "isSimulation": threat_res.get("isSimulation", False),
+                            "isSimulation": False,
+                            "modelInfo": threat_res.get("modelInfo"),
                         },
                     }
 
@@ -381,14 +453,21 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                                 "severity": phone_res.get("severity", "high"),
                                 "object_class": phone_status.lower(),
                             })
-                    if threat_res.get("detected"):
-                        alerts_to_save.append({
-                            "category": "weapon",
-                            "title": "Weapon Candidate Frame",
-                            "description": "Cabin visual silhouette candidate flagged for dispatcher verification.",
-                            "severity": "critical",
-                            "object_class": threat_res.get("objectClass", "weapon_candidate"),
-                        })
+                    if weapon_detected:
+                        had_active_weapon_alert = True
+                        if threat_res.get("is_new_alert"):
+                            obj = threat_res.get("objectClass") or "weapon_candidate"
+                            alerts_to_save.append({
+                                "category": "weapon",
+                                "title": "Weapon Candidate Frame",
+                                "description": (
+                                    f"Real YOLO cabin detection: {obj} "
+                                    f"(conf={float(threat_res.get('confidence') or 0):.2f}). "
+                                    "Requires human verification — not confirmed."
+                                ),
+                                "severity": "critical",
+                                "object_class": obj,
+                            })
 
                     # Persist Alerts to Database
                     if alerts_to_save:
@@ -449,6 +528,8 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                                         "vehicle": session_vehicle,
                                         "confidence": confidence,
                                         "description": new_alert.description,
+                                        "objectClass": new_alert.object_class,
+                                        "requiresVerification": new_alert.category == "weapon",
                                     },
                                 }
                                 await websocket.send_json(alert_event)
@@ -517,13 +598,18 @@ async def monitoring_websocket(websocket: WebSocket, session_id: str, token: Opt
                         face_lost_started_ms = now_ms
                     face_lost_ms = now_ms - face_lost_started_ms
 
-                    # Still run phone YOLO — phone use can obscure the face
-                    phone_res = await asyncio.to_thread(
-                        phone_detector.analyze_frame,
-                        img_bytes,
-                        None,
-                        False,
-                    )
+                    if modules["phoneDetectionEnabled"]:
+                        phone_res = await asyncio.to_thread(
+                            phone_detector.analyze_frame,
+                            img_bytes,
+                            None,
+                            False,
+                        )
+                    else:
+                        if had_active_phone_alert:
+                            had_active_phone_alert = False
+                            await websocket.send_json({"type": "alert_cleared", "category": "phone"})
+                        phone_res = _disabled_phone(phone_detector.available)
                     phone_detected = bool(phone_res.get("detected"))
                     if had_active_phone_alert and not phone_detected:
                         had_active_phone_alert = False

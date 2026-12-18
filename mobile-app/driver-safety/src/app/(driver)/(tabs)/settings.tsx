@@ -1,6 +1,7 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { LegalLinks } from '../../../components/brand/LegalLinks';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
@@ -14,6 +15,7 @@ import {
   clampThresholdsToPolicy,
 } from '../../../domain/defaults';
 import type {
+  AiEngineConfig,
   ConsentRecord,
   DriverPreferences,
   FleetPolicyBounds,
@@ -31,6 +33,7 @@ export default function DriverSettingsScreen() {
 
   const [prefs, setPrefs] = useState<DriverPreferences>(DEFAULT_DRIVER_PREFERENCES);
   const [bounds, setBounds] = useState<FleetPolicyBounds>(DEFAULT_FLEET_POLICY_BOUNDS);
+  const [platformEngine, setPlatformEngine] = useState<AiEngineConfig | null>(null);
   const [plan, setPlan] = useState<PlanEntitlement | null>(null);
   const [consent, setConsent] = useState<ConsentRecord | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -44,18 +47,21 @@ export default function DriverSettingsScreen() {
     setLoading(true);
     setErrorMessage('');
     try {
-      const [loadedPrefs, loadedBounds, loadedPlan, storedConsent] = await Promise.all([
+      const [loadedPrefs, loadedBounds, loadedPlan, storedConsent, loadedEngine] = await Promise.all([
         auth.authenticatedCall((tok) => transport.getDriverPreferences(tok)),
         auth.authenticatedCall((tok) => transport.getFleetPolicyBounds(tok)),
         entitlement.getEntitlement(),
         auth.getStoredConsent(),
+        auth.authenticatedCall((tok) => transport.getAiEngineConfig(tok)).catch(() => null),
       ]);
       setPrefs(loadedPrefs);
       setBounds(loadedBounds);
+      setPlatformEngine(loadedEngine);
       setPlan(loadedPlan);
       setConsent(storedConsent);
       setAutoNightEnabled(loadedPrefs.autoNightMode);
     } catch (err) {
+      setPlatformEngine(null);
       setErrorMessage(
         err instanceof Error
           ? `Using cached defaults: ${err.message}`
@@ -190,48 +196,76 @@ export default function DriverSettingsScreen() {
 
       <SurfaceCard style={styles.card}>
         <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Detection Sensitivity</Text>
-        <SegmentedControl<Exclude<SensitivityPreset, 'custom'>>
-          value={prefs.preset === 'custom' ? 'balanced' : prefs.preset}
-          onChange={handleSelectPreset}
-          options={[
-            { value: 'strict', label: 'Strict' },
-            { value: 'balanced', label: 'Balanced' },
-            { value: 'relaxed', label: 'Relaxed' },
-          ]}
-        />
-
-        <Pressable onPress={() => setShowAdvanced((v) => !v)} style={styles.disclosure}>
-          <Text style={[styles.linkText, { color: palette.accentPrimary }]}>
-            {showAdvanced ? 'Hide Fleet-Bounded Thresholds' : 'Adjust Thresholds (Fleet Bounded)'}
-          </Text>
-        </Pressable>
-
-        {showAdvanced ? (
+        {platformEngine ? (
           <View style={styles.advancedBox}>
             <Text style={[styles.bodySub, { color: palette.textSecondary }]}>
-              Eye Closure EAR Threshold: {prefs.thresholds.earThreshold.toFixed(2)} (Lower = Relaxed{' '}
-              {bounds.minEarThreshold.toFixed(2)} • Higher = Strict {bounds.maxEarThreshold.toFixed(2)})
+              Live thresholds come from the DriveGuard platform. Phone and weapon object detection run on
+              the server camera stream (not on-device). This phone applies face rules while a drive is
+              running. Driver presets stay on the account as the offline fallback.
             </Text>
-            <View style={styles.stepRow}>
-              <ActionButton
-                label="More Relaxed (-0.01)"
-                variant="secondary"
-                onPress={() => adjustEar(-0.01)}
-                style={styles.stepBtn}
-              />
-              <ActionButton
-                label="More Strict (+0.01)"
-                variant="secondary"
-                onPress={() => adjustEar(0.01)}
-                style={styles.stepBtn}
-              />
-            </View>
             <Text style={[styles.caption, { color: palette.textSecondary }]}>
-              Drowsy: {prefs.thresholds.drowsyMs} ms • Microsleep: {prefs.thresholds.microsleepMs} ms • Distraction:{' '}
-              {prefs.thresholds.distractionMs} ms
+              EAR {platformEngine.thresholds.earDrowsinessThreshold.toFixed(3)} • Yawn MAR{' '}
+              {platformEngine.thresholds.marYawnThreshold.toFixed(2)} • Pitch{' '}
+              {platformEngine.thresholds.headPitchDownwardThreshold.toFixed(1)}° • Yaw{' '}
+              {platformEngine.thresholds.headYawOffroadThreshold.toFixed(1)}°
+            </Text>
+            <Text style={[styles.caption, { color: palette.textSecondary }]}>
+              Drowsiness {platformEngine.modules.drowsinessEnabled ? 'on' : 'off'} • Distraction{' '}
+              {platformEngine.modules.distractionEnabled ? 'on' : 'off'} • Phone{' '}
+              {platformEngine.modules.phoneDetectionEnabled ? 'on' : 'off'} • Weapon{' '}
+              {platformEngine.modules.weaponDetectionEnabled ? 'on' : 'off'} • Accident{' '}
+              {platformEngine.modules.accidentDetectionEnabled ? 'on' : 'off'}
             </Text>
           </View>
-        ) : null}
+        ) : (
+          <>
+            <Text style={[styles.caption, { color: palette.textSecondary }]}>
+              Offline fallback. These presets apply only when the platform config cannot be loaded.
+            </Text>
+            <SegmentedControl<Exclude<SensitivityPreset, 'custom'>>
+              value={prefs.preset === 'custom' ? 'balanced' : prefs.preset}
+              onChange={handleSelectPreset}
+              options={[
+                { value: 'strict', label: 'Strict' },
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'relaxed', label: 'Relaxed' },
+              ]}
+            />
+
+            <Pressable onPress={() => setShowAdvanced((v) => !v)} style={styles.disclosure}>
+              <Text style={[styles.linkText, { color: palette.textPrimary }]}>
+                {showAdvanced ? 'Hide Fleet-Bounded Thresholds' : 'Adjust Thresholds (Fleet Bounded)'}
+              </Text>
+            </Pressable>
+
+            {showAdvanced ? (
+              <View style={styles.advancedBox}>
+                <Text style={[styles.bodySub, { color: palette.textSecondary }]}>
+                  Eye Closure EAR Threshold: {prefs.thresholds.earThreshold.toFixed(2)} (Lower = Relaxed{' '}
+                  {bounds.minEarThreshold.toFixed(2)} • Higher = Strict {bounds.maxEarThreshold.toFixed(2)})
+                </Text>
+                <View style={styles.stepRow}>
+                  <ActionButton
+                    label="More Relaxed (-0.01)"
+                    variant="secondary"
+                    onPress={() => adjustEar(-0.01)}
+                    style={styles.stepBtn}
+                  />
+                  <ActionButton
+                    label="More Strict (+0.01)"
+                    variant="secondary"
+                    onPress={() => adjustEar(0.01)}
+                    style={styles.stepBtn}
+                  />
+                </View>
+                <Text style={[styles.caption, { color: palette.textSecondary }]}>
+                  Drowsy: {prefs.thresholds.drowsyMs} ms • Microsleep: {prefs.thresholds.microsleepMs} ms •
+                  Distraction: {prefs.thresholds.distractionMs} ms
+                </Text>
+              </View>
+            ) : null}
+          </>
+        )}
       </SurfaceCard>
 
       <SurfaceCard style={styles.card}>
@@ -269,6 +303,12 @@ export default function DriverSettingsScreen() {
           variant="secondary"
           onPress={() => router.push('/(driver)/profile')}
         />
+        <ActionButton
+          label="About"
+          variant="secondary"
+          onPress={() => router.push('/(driver)/about' as Href)}
+        />
+        <LegalLinks />
         <ActionButton
           label="Sign Out"
           variant="secondary"

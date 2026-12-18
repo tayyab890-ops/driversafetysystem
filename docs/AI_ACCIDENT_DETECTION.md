@@ -53,7 +53,7 @@ Optional for committee: **Simulate crash** button so you do not need a real impa
 | A2 | Who receives critical alert? | ☐ driver only ☐ fleet/dashboard ☐ both | **both** |
 | A3 | Hard-g threshold (rough) | ____ g | **~2.5–4.0 g** spike (tune on your phone) |
 | A4 | Speed drop rule | ____ | e.g. **drop ≥ 20–30 km/h within ~2–3 s** when GPS active |
-| A5 | Require GPS for alert? | ☐ yes ☐ no (accel alone OK for demo) | **accel alone OK for demo**; GPS strengthens confidence |
+| A5 | Require GPS for alert? | ☐ yes ☐ no (accel alone OK for demo) | **yes** |
 | A6 | Location permission copy | approve UX text? | Use existing drive-screen GPS opt-in if possible |
 | A7 | Emergency extras | ☐ email ☐ SMS ☐ none beyond in-app | Reuse existing critical email if already wired |
 

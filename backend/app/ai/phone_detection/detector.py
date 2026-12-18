@@ -11,15 +11,17 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
+from backend.app.ai.engine_config import AiEngineSnapshot, recommended_snapshot
+
 logger = logging.getLogger("PhoneDetection")
 
 # COCO class id for "cell phone"
 COCO_CELL_PHONE_ID = 67
 
-# Defaults from docs/AI_PHONE_DETECTION.md
-DEFAULT_CONFIDENCE = 0.45
-DEFAULT_MIN_VISIBLE_MS = 1000.0
-DEFAULT_COOLDOWN_S = 6.0
+_RECOMMENDED = recommended_snapshot().thresholds
+DEFAULT_CONFIDENCE = float(_RECOMMENDED["phoneConfidence"])
+DEFAULT_MIN_VISIBLE_MS = float(_RECOMMENDED["phoneMinVisibleMs"])
+DEFAULT_COOLDOWN_S = float(_RECOMMENDED["phoneCooldownSeconds"])
 
 
 def _clear_payload(
@@ -74,6 +76,11 @@ class PhoneDetector:
 
         self._initialize_model()
 
+    def apply_engine_config(self, snapshot: AiEngineSnapshot) -> None:
+        self.confidence_threshold = float(snapshot.thresholds["phoneConfidence"])
+        self.min_visible_ms = float(snapshot.thresholds["phoneMinVisibleMs"])
+        self.cooldown_seconds = float(snapshot.thresholds["phoneCooldownSeconds"])
+
     def _initialize_model(self) -> None:
         if not os.path.exists(self.model_dir):
             try:
@@ -84,9 +91,10 @@ class PhoneDetector:
         try:
             from ultralytics import YOLO  # type: ignore
         except ImportError:
+            self.model_name = "ultralytics_missing"
             logger.warning(
-                "ultralytics not installed — phone object detection unavailable. "
-                "Install with: pip install ultralytics"
+                "ultralytics not installed in this Python env — phone detection unavailable. "
+                "Install into backend venv: backend\\venv\\Scripts\\python -m pip install ultralytics"
             )
             return
 
@@ -198,7 +206,15 @@ class PhoneDetector:
         Run phone detection on a JPEG byte buffer or BGR ndarray.
         Head-down alone never sets detected=True.
         """
-        model_info = self.model_name if self.available else "YOLOv8n unavailable"
+        if self.available:
+            model_info = self.model_name
+        elif self.model_name == "ultralytics_missing":
+            model_info = (
+                "ultralytics missing in backend venv. "
+                "Run: backend\\venv\\Scripts\\python -m pip install ultralytics"
+            )
+        else:
+            model_info = "YOLOv8n unavailable — place yolov8n.pt in backend/pretrained_models/"
         if not self.available or self.model is None:
             return _clear_payload(available=False, model_info=model_info, reason="model_unavailable")
 

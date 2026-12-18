@@ -13,7 +13,8 @@ import logging
 import time
 from typing import List, Optional, Tuple
 import numpy as np
-from backend.app.core.config import settings
+
+from backend.app.ai.engine_config import AiEngineSnapshot, recommended_snapshot
 
 logger = logging.getLogger("DistractionDetector")
 
@@ -29,9 +30,10 @@ class DistractionDetector:
     """
 
     def __init__(self):
-        # Thresholds for deviation from calibrated neutral
-        self.pitch_down_threshold = -18.0  # degrees deviation downward (looking down at lap/phone)
-        self.yaw_deviation_threshold = 22.0  # degrees deviation left or right (looking aside)
+        recommended = recommended_snapshot()
+        # Thresholds for deviation from calibrated neutral. Live values come from the platform snapshot.
+        self.pitch_down_threshold = float(recommended.thresholds["headPitchDownwardThreshold"])
+        self.yaw_deviation_threshold = float(recommended.thresholds["headYawOffroadThreshold"])
 
         self.consec_threshold = 8  # consecutive frames (~0.8s at 10-15fps) required to trigger alert
         self.distraction_ms: float = 800.0
@@ -58,6 +60,10 @@ class DistractionDetector:
         self.last_yaw_dev = 0.0
         self.last_pitch_dev = 0.0
         self.last_status = "FOCUSED ON ROAD"
+
+    def apply_engine_config(self, snapshot: AiEngineSnapshot) -> None:
+        self.pitch_down_threshold = float(snapshot.thresholds["headPitchDownwardThreshold"])
+        self.yaw_deviation_threshold = float(snapshot.thresholds["headYawOffroadThreshold"])
 
     def update_calibration(self, yaw: float, pitch: float) -> bool:
         """

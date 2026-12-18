@@ -2,11 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { BrandLogo } from '../../components/brand/BrandLogo';
+import { GuardLine } from '../../components/brand/GuardLine';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Spacing, Type, Typography } from '../../theme/tokens';
 
 export default function OnboardingWelcome() {
   const router = useRouter();
@@ -15,47 +17,45 @@ export default function OnboardingWelcome() {
   return (
     <ScreenContainer>
       <View style={styles.hero}>
-        <View style={[styles.iconBox, { backgroundColor: palette.bgElevated }]}>
-          <Ionicons name="shield-checkmark-outline" size={40} color={palette.accentPrimary} />
-        </View>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>DriveGuard AI</Text>
+        <BrandLogo variant="stacked" width={180} />
+        <GuardLine />
+        <Text style={[styles.title, { color: palette.textPrimary }]}>Safer trips, quieter cabin</Text>
         <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Calm, distraction-free alertness monitoring for safer trips and responsive fleet oversight.
+          Calm alertness monitoring for drivers and fleets.
         </Text>
       </View>
 
       <SurfaceCard style={styles.listCard}>
         <FeatureRow
           icon="eye-outline"
-          title="Drowsiness & Gaze Alerts"
-          detail="Detects prolonged eye closure and off-road head posture in real time."
+          title="Drowsiness & gaze"
+          detail="Eye closure and off-road posture in real time."
         />
         <FeatureRow
           icon="volume-high-outline"
-          title="Unmissable Audio Warnings"
-          detail="Plays distinct chimes and voice prompts even when your phone is muted."
+          title="Audio that cuts through"
+          detail="Chimes and voice prompts even when muted."
         />
         <FeatureRow
           icon="cloud-offline-outline"
-          title="Works Offline in Dead Zones"
-          detail="Monitors locally without internet and syncs trip summaries automatically."
+          title="Trip notes on this phone"
+          detail="Notes stay on the device and sync when the connection returns."
         />
       </SurfaceCard>
 
       <SurfaceCard elevated>
         <View style={styles.disclaimerRow}>
           <Ionicons name="information-circle-outline" size={22} color={palette.statusCaution} />
-          <Text style={[styles.disclaimerTitle, { color: palette.textPrimary }]}>
-            Safety Assistance Notice
-          </Text>
+          <Text style={[styles.disclaimerTitle, { color: palette.textPrimary }]}>Assistance only</Text>
         </View>
         <Text style={[styles.disclaimerBody, { color: palette.textSecondary }]}>
-          DriveGuard AI is a driving assistance tool and does not prevent accidents, replace attentive driving, or provide medical advice. Never interact with your phone while the vehicle is moving.
+          DriveGuard does not prevent accidents or replace attentive driving. Never use your phone
+          while moving.
         </Text>
       </SurfaceCard>
 
       <ActionButton
-        label="Continue to Permissions"
+        label="Continue"
         onPress={() => router.push('/(onboarding)/permissions')}
       />
     </ScreenContainer>
@@ -86,24 +86,15 @@ function FeatureRow({
 const styles = StyleSheet.create({
   hero: {
     alignItems: 'center',
-    gap: Spacing.sm,
+    gap: Spacing.md,
     paddingTop: Spacing.lg,
   },
-  iconBox: {
-    width: 72,
-    height: 72,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: Spacing.xs,
-  },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleMd,
     textAlign: 'center',
   },
   subtitle: {
-    fontSize: Typography.body,
+    ...Type.body,
     textAlign: 'center',
     lineHeight: 22,
   },
@@ -123,11 +114,11 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   featureTitle: {
+    fontFamily: Fonts.bodySemiBold,
     fontSize: Typography.body,
-    fontWeight: '600',
   },
   featureDetail: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
   disclaimerRow: {
@@ -137,11 +128,11 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.xs,
   },
   disclaimerTitle: {
+    fontFamily: Fonts.bodySemiBold,
     fontSize: Typography.body,
-    fontWeight: '600',
   },
   disclaimerBody: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
 });

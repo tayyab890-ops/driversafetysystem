@@ -4,28 +4,33 @@ import assert from 'node:assert/strict';
 import { AudioAlertEngine } from '../src/modules/audioAlertEngine';
 import { FakePlatformAdapter } from '../src/seams/devicePlatform';
 
-test('AudioAlertEngine enforces silent-switch override, priority preemption, Bluetooth wake preamble, voice toggle, and clean stop', async () => {
+test('AudioAlertEngine enforces session gate, priority preemption, short prompts, and clean stop', async () => {
   const platform = new FakePlatformAdapter();
   const audio = new AudioAlertEngine(platform);
 
-  // Medium distraction triggers chime + preamble + voice + haptic
+  // Without beginSession, triggers are ignored
+  assert.equal(await audio.trigger({ category: 'distraction', severity: 'medium', nowMs: 500 }), false);
+
+  audio.beginSession();
+
+  // Medium distraction: no wake preamble, short voice + haptic
   const firedMedium = await audio.trigger({ category: 'distraction', severity: 'medium', nowMs: 1000 });
   assert.equal(firedMedium, true);
   assert.deepEqual(platform.audioConfigs[0], { playsInSilentModeIOS: true, duckOthers: true });
-  assert.equal(platform.chimesPlayed[0].pattern, 'wake_preamble');
-  assert.equal(platform.chimesPlayed[1].pattern, 'distraction');
-  assert.equal(platform.speeches[0].text, 'Look ahead on the road.');
+  assert.equal(platform.chimesPlayed[0].pattern, 'distraction');
+  assert.equal(platform.speeches[0].text, 'Look ahead.');
   assert.equal(platform.haptics[0], 'medium');
 
   // Lower-priority low alert must NOT interrupt active medium alert
   const firedLow = await audio.trigger({ category: 'face_absent', severity: 'low', nowMs: 1200 });
   assert.equal(firedLow, false);
 
-  // Critical microsleep preempts medium alert immediately
+  // Critical microsleep preempts medium alert and uses preamble
   const firedCritical = await audio.trigger({ category: 'drowsiness', severity: 'critical', nowMs: 1500 });
   assert.equal(firedCritical, true);
   assert.equal(audio.getActiveCategory(), 'drowsiness');
-  assert.equal(platform.speeches.at(-1)?.text, 'Wake up. Pull over safely.');
+  assert.ok(platform.chimesPlayed.some((c) => c.pattern === 'wake_preamble'));
+  assert.equal(platform.speeches.at(-1)?.text, 'Wake up.');
 
   // Clean stop clears active category & halts timers/audio/speech
   await audio.stopAll();
@@ -38,5 +43,7 @@ test('AudioAlertEngine enforces silent-switch override, priority preemption, Blu
   const speechesBefore = platform.speeches.length;
   await audio.trigger({ category: 'distraction', severity: 'high', nowMs: 8000 });
   assert.equal(platform.speeches.length, speechesBefore);
-  await audio.stopAll();
+
+  await audio.endSession();
+  assert.equal(await audio.trigger({ category: 'distraction', severity: 'high', nowMs: 9000 }), false);
 });

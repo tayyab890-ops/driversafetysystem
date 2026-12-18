@@ -2,6 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { Link, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { BrandLogo } from '../../components/brand/BrandLogo';
+import { GuardLine } from '../../components/brand/GuardLine';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
@@ -9,7 +11,7 @@ import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
 import { useAppModules } from '../../modules/appContainer';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Spacing, Type, Typography } from '../../theme/tokens';
 
 type RegisterMode = 'choose' | 'personal' | 'fleet';
 
@@ -41,11 +43,18 @@ export default function RegisterScreen() {
   };
 
   const validateShared = (): string | null => {
-    if (name.trim().length < 2) return 'Enter your full name (at least 2 characters).';
-    if (!email.includes('@')) return 'Enter a valid email address.';
+    if (name.trim().length < 2) return 'Enter your full name.';
+    if (!email.includes('@')) return 'Enter a valid email.';
     if (password.length < 8) return 'Password must be at least 8 characters.';
     if (password !== confirmPassword) return 'Passwords do not match.';
     return null;
+  };
+
+  const goVerify = (verifiedEmail: string, role: 'driver' | 'admin') => {
+    router.replace({
+      pathname: '/(auth)/verify-email',
+      params: { email: verifiedEmail, role },
+    });
   };
 
   const handleRegisterPersonal = async () => {
@@ -57,16 +66,16 @@ export default function RegisterScreen() {
     }
     setLoading(true);
     try {
-      await auth.registerPersonalDriver({
+      const pending = await auth.registerPersonalDriver({
         name: name.trim(),
         email: email.trim(),
         password,
         phone: phone.trim() || undefined,
         vehicleId: vehicleId.trim() || undefined,
       });
-      router.replace('/(driver)/(tabs)');
+      goVerify(pending.email, 'driver');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create Personal Driver account.');
+      setError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setLoading(false);
     }
@@ -75,7 +84,7 @@ export default function RegisterScreen() {
   const handleRegisterFleet = async () => {
     setError('');
     if (organizationName.trim().length < 2) {
-      setError('Enter your company or fleet organization name.');
+      setError('Enter your company name.');
       return;
     }
     const shared = validateShared();
@@ -85,16 +94,16 @@ export default function RegisterScreen() {
     }
     setLoading(true);
     try {
-      await auth.registerFleetAdmin({
+      const pending = await auth.registerFleetAdmin({
         organizationName: organizationName.trim(),
         name: name.trim(),
         email: email.trim(),
         phone: phone.trim() || undefined,
         password,
       });
-      router.replace('/(admin)/(tabs)');
+      goVerify(pending.email, 'admin');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to register Fleet Manager account.');
+      setError(err instanceof Error ? err.message : 'Unable to register.');
     } finally {
       setLoading(false);
     }
@@ -103,10 +112,14 @@ export default function RegisterScreen() {
   if (mode === 'choose') {
     return (
       <ScreenContainer>
-        <View style={styles.header}>
-          <Text style={[styles.title, { color: palette.textPrimary }]}>Create Account</Text>
-          <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-            Choose how you will use DriveGuard. Personal and Fleet accounts stay separate — create both if you need them.
+        <View style={styles.logoHeader}>
+          <BrandLogo variant="stacked" width={168} />
+          <GuardLine />
+          <Text style={[styles.title, styles.centeredText, { color: palette.textPrimary }]}>
+            Create account
+          </Text>
+          <Text style={[styles.subtitle, styles.centeredText, { color: palette.textSecondary }]}>
+            Personal or Fleet — pick one path.
           </Text>
         </View>
 
@@ -118,14 +131,14 @@ export default function RegisterScreen() {
         >
           <SurfaceCard style={styles.choiceCard}>
             <View style={styles.choiceRow}>
-              <Ionicons name="car-outline" size={28} color={palette.accentPrimary} />
+              <Ionicons name="car-outline" size={24} color={palette.accentPrimary} />
               <View style={styles.choiceText}>
                 <Text style={[styles.choiceTitle, { color: palette.textPrimary }]}>Personal Driver</Text>
                 <Text style={[styles.choiceSub, { color: palette.textSecondary }]}>
-                  Solo monitoring for yourself. Driver workspace only. Free plan includes 10 trips.
+                  Solo monitoring · 10 free trips
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color={palette.textSecondary} />
+              <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
             </View>
           </SurfaceCard>
         </Pressable>
@@ -138,27 +151,21 @@ export default function RegisterScreen() {
         >
           <SurfaceCard style={styles.choiceCard}>
             <View style={styles.choiceRow}>
-              <Ionicons name="people-outline" size={28} color={palette.accentPrimary} />
+              <Ionicons name="people-outline" size={24} color={palette.accentPrimary} />
               <View style={styles.choiceText}>
                 <Text style={[styles.choiceTitle, { color: palette.textPrimary }]}>Fleet Manager</Text>
                 <Text style={[styles.choiceSub, { color: palette.textSecondary }]}>
-                  Enroll drivers, assign vehicles, and monitor live safety alerts. Free plan includes 3 driver seats.
+                  Enroll drivers · 3 free seats
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color={palette.textSecondary} />
+              <Ionicons name="chevron-forward" size={18} color={palette.textSecondary} />
             </View>
           </SurfaceCard>
         </Pressable>
 
-        <SurfaceCard style={styles.noteCard}>
-          <Text style={[styles.choiceSub, { color: palette.textSecondary }]}>
-            Already enrolled by a Fleet Manager? Skip signup and sign in with the credentials they emailed you.
-          </Text>
-        </SurfaceCard>
-
         <View style={styles.footer}>
           <Link href="/(auth)/login" asChild>
-            <ActionButton label="Back to Sign In" variant="ghost" onPress={() => {}} />
+            <ActionButton label="Back to sign in" variant="ghost" onPress={() => {}} />
           </Link>
         </View>
       </ScreenContainer>
@@ -171,7 +178,7 @@ export default function RegisterScreen() {
     <ScreenContainer>
       <View style={styles.header}>
         <ActionButton
-          label="Change account type"
+          label="Change type"
           variant="ghost"
           disabled={loading}
           onPress={() => {
@@ -180,12 +187,10 @@ export default function RegisterScreen() {
           }}
         />
         <Text style={[styles.title, { color: palette.textPrimary }]}>
-          {isPersonal ? 'Personal Driver Signup' : 'Fleet Manager Signup'}
+          {isPersonal ? 'Personal signup' : 'Fleet signup'}
         </Text>
         <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          {isPersonal
-            ? 'Create your solo driver account. You will use the driver workspace only.'
-            : 'Create your fleet organization and admin console to enroll drivers.'}
+          We’ll email a 6-digit code to verify.
         </Text>
       </View>
 
@@ -194,18 +199,13 @@ export default function RegisterScreen() {
       <SurfaceCard style={styles.card}>
         {!isPersonal ? (
           <TextField
-            label="Organization / Fleet Name"
+            label="Company name"
             value={organizationName}
             onChangeText={setOrganizationName}
-            placeholder="e.g. SafeHaul Logistics"
+            placeholder="SafeHaul Logistics"
           />
         ) : null}
-        <TextField
-          label={isPersonal ? 'Full Name' : 'Fleet Manager Full Name'}
-          value={name}
-          onChangeText={setName}
-          placeholder={isPersonal ? 'Alex Mercer' : 'Sarah Jenkins'}
-        />
+        <TextField label="Full name" value={name} onChangeText={setName} placeholder="Alex Mercer" />
         <TextField
           label="Email"
           value={email}
@@ -213,11 +213,11 @@ export default function RegisterScreen() {
           autoCapitalize="none"
           keyboardType="email-address"
           autoComplete="email"
-          placeholder={isPersonal ? 'you@email.com' : 'manager@company.com'}
+          placeholder="you@email.com"
         />
         {isPersonal ? (
           <TextField
-            label="Vehicle ID (Optional)"
+            label="Vehicle (optional)"
             value={vehicleId}
             onChangeText={setVehicleId}
             autoCapitalize="characters"
@@ -225,66 +225,61 @@ export default function RegisterScreen() {
           />
         ) : null}
         <TextField
-          label="Contact Phone (Optional)"
+          label="Phone (optional)"
           value={phone}
           onChangeText={setPhone}
           keyboardType="phone-pad"
           placeholder="+1-555-0100"
         />
         <TextField
-          label="Password (8+ characters)"
+          label="Password"
           value={password}
           onChangeText={setPassword}
           secureTextEntry
-          placeholder="Create a strong password"
+          placeholder="8+ characters"
         />
         <TextField
-          label="Confirm Password"
+          label="Confirm password"
           value={confirmPassword}
           onChangeText={setConfirmPassword}
           secureTextEntry
-          placeholder="Re-enter password"
+          placeholder="Re-enter"
         />
         <ActionButton
-          label={isPersonal ? 'Create Personal Driver Account' : 'Create Fleet Manager Account'}
+          label="Continue"
           loading={loading}
           onPress={() => void (isPersonal ? handleRegisterPersonal() : handleRegisterFleet())}
         />
       </SurfaceCard>
-
-      <View style={styles.footer}>
-        <Text style={[styles.footerText, { color: palette.textSecondary }]}>
-          Already have an account?
-        </Text>
-        <Link href="/(auth)/login" asChild>
-          <ActionButton label="Back to Sign In" variant="ghost" disabled={loading} onPress={() => {}} />
-        </Link>
-      </View>
     </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
+  logoHeader: {
+    alignItems: 'center',
+    gap: Spacing.md,
+    paddingTop: Spacing.sm,
+  },
   header: {
-    gap: Spacing.xs,
+    gap: Spacing.md,
     paddingTop: Spacing.sm,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   subtitle: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
+  },
+  centeredText: {
+    textAlign: 'center',
   },
   card: {
     gap: Spacing.md,
   },
   choiceCard: {
     gap: Spacing.sm,
-  },
-  noteCard: {
-    gap: Spacing.xs,
   },
   choiceRow: {
     flexDirection: 'row',
@@ -293,23 +288,20 @@ const styles = StyleSheet.create({
   },
   choiceText: {
     flex: 1,
-    gap: 4,
+    minWidth: 0,
+    gap: 2,
   },
   choiceTitle: {
+    fontFamily: Fonts.heading,
     fontSize: Typography.body,
-    fontWeight: '700',
   },
   choiceSub: {
-    fontSize: Typography.caption,
-    lineHeight: 18,
+    ...Type.caption,
+    lineHeight: 16,
   },
   footer: {
     alignItems: 'center',
     gap: Spacing.xs,
     paddingBottom: Spacing.lg,
-  },
-  footerText: {
-    fontSize: Typography.bodySm,
-    textAlign: 'center',
   },
 });

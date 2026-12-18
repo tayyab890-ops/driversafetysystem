@@ -217,6 +217,8 @@ export default function DriverHistoryScreen() {
                 { value: 'all', label: 'All' },
                 { value: 'drowsiness', label: 'Drowsy' },
                 { value: 'distraction', label: 'Distract' },
+                { value: 'phone', label: 'Phone' },
+                { value: 'weapon', label: 'Weapon' },
                 { value: 'face_absent', label: 'Absent' },
               ]}
             />

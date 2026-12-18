@@ -1,11 +1,30 @@
-import type { FrameObservation, InferenceMode } from '../domain/types';
+import type {
+  AlertCategory,
+  AlertSeverity,
+  FrameObservation,
+  InferenceMode,
+  SafetyAlertMetadata,
+} from '../domain/types';
 
 export type InferenceConnectionState = 'connecting' | 'open' | 'reconnecting';
+
+/** Server-side detector alert (phone YOLO / weapon YOLO) forwarded from FastAPI WS. */
+export interface RemoteSafetyAlertEvent {
+  category: AlertCategory;
+  severity: AlertSeverity;
+  title: string;
+  description: string;
+  confidence: number;
+  metadata?: SafetyAlertMetadata;
+}
 
 export interface InferenceSourceCallbacks {
   onObservation: (observation: FrameObservation) => void;
   onError: (message: string) => void;
   onStatusChange?: (state: InferenceConnectionState, detail?: string) => void;
+  /** One-shot alerts persisted by the FastAPI monitor (phone / weapon). */
+  onRemoteAlert?: (event: RemoteSafetyAlertEvent) => void;
+  onRemoteAlertCleared?: (category: AlertCategory) => void;
 }
 
 export interface InferenceStartOptions {
@@ -150,6 +169,38 @@ export class ServerWsFrameAdapter implements InferenceSource {
               isCorrupt: Boolean(payload.error),
               errorReason: payload.error ? String(payload.error) : undefined,
             });
+            // Continuous clear when YOLO objects leave the cabin (server also sends alert_cleared)
+            if (payload.phone && typeof payload.phone.detected === 'boolean' && !payload.phone.detected) {
+              this.callbacks.onRemoteAlertCleared?.('phone');
+            }
+            if (payload.weapon && typeof payload.weapon.detected === 'boolean' && !payload.weapon.detected) {
+              this.callbacks.onRemoteAlertCleared?.('weapon');
+            }
+          } else if (payload?.type === 'alert_created' && payload.alert) {
+            const alert = payload.alert as Record<string, unknown>;
+            const rawCat = String(alert.category ?? '');
+            if (rawCat !== 'phone' && rawCat !== 'weapon') return;
+            const rawSev = String(alert.severity ?? 'high');
+            const severity: AlertSeverity =
+              rawSev === 'low' || rawSev === 'medium' || rawSev === 'high' || rawSev === 'critical'
+                ? rawSev
+                : 'high';
+            this.callbacks.onRemoteAlert?.({
+              category: rawCat,
+              severity,
+              title: String(alert.title ?? (rawCat === 'weapon' ? 'Weapon Candidate' : 'Phone Detected')),
+              description: String(alert.description ?? ''),
+              confidence: Number(alert.confidence ?? 0.9),
+              metadata: {
+                objectClass: alert.objectClass ? String(alert.objectClass) : undefined,
+                requiresVerification: rawCat === 'weapon' ? true : undefined,
+              },
+            });
+          } else if (payload?.type === 'alert_cleared' && payload.category) {
+            const cat = String(payload.category);
+            if (cat === 'phone' || cat === 'weapon') {
+              this.callbacks.onRemoteAlertCleared?.(cat);
+            }
           } else if (payload?.type === 'error') {
             this.callbacks.onError(String(payload.message ?? 'Backend AI model processing error.'));
           }

@@ -1,14 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
-import type { EnrolledDriverResult, PlanEntitlement } from '../../domain/types';
+import type { EnrolledDriverResult, FleetVehicle, PlanEntitlement } from '../../domain/types';
 import { useAppModules } from '../../modules/appContainer';
 import { useCalmTheme } from '../../theme/ThemeProvider';
 import { Spacing, Typography } from '../../theme/tokens';
@@ -29,7 +29,8 @@ export default function EnrollDriverScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
-  const [vehicle, setVehicle] = useState('');
+  const [vehicleId, setVehicleId] = useState<string | null>(null);
+  const [vehicles, setVehicles] = useState<FleetVehicle[]>([]);
   const [sendEmail, setSendEmail] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -38,12 +39,16 @@ export default function EnrollDriverScreen() {
 
   const loadSeats = useCallback(async () => {
     try {
-      const next = await entitlement.getEntitlement();
+      const [next, veh] = await Promise.all([
+        entitlement.getEntitlement(),
+        fleet.listVehicles(true).catch(() => [] as FleetVehicle[]),
+      ]);
       setPlan(next);
+      setVehicles(veh);
     } catch {
-      // Seat banner is best-effort; enroll still attempts and surfaces API errors
+      // best-effort
     }
-  }, [entitlement]);
+  }, [entitlement, fleet]);
 
   useFocusEffect(
     useCallback(() => {
@@ -55,25 +60,24 @@ export default function EnrollDriverScreen() {
   const seatCap = plan?.maxDrivers ?? 3;
   const seatsRemaining = Math.max(0, seatCap - seatsUsed);
   const atSeatCap = seatsRemaining <= 0;
+  const selectedVehicle = vehicles.find((v) => v.id === vehicleId);
 
   const handleEnroll = async () => {
     setError('');
     if (atSeatCap) {
-      setError(
-        `Driver seat limit reached (${seatsUsed}/${seatCap}). Upgrade to Fleet Pro on the Web Portal, or deactivate an existing driver.`,
-      );
+      setError(`Seat limit reached (${seatsUsed}/${seatCap}).`);
       return;
     }
     if (name.trim().length < 2) {
-      setError('Enter the Driver full name (at least 2 characters).');
+      setError('Enter the driver name.');
       return;
     }
     if (!email.includes('@')) {
-      setError('Enter a valid Driver email address.');
+      setError('Enter a valid email.');
       return;
     }
     if (password.trim().length > 0 && password.trim().length < 8) {
-      setError('Temporary password must be at least 8 characters (or leave blank to auto-generate).');
+      setError('Temp password must be 8+ characters (or leave blank).');
       return;
     }
 
@@ -84,13 +88,13 @@ export default function EnrollDriverScreen() {
         email: email.trim(),
         password: password.trim() || undefined,
         phone: phone.trim() || undefined,
-        vehicle: vehicle.trim() || undefined,
+        vehicle: vehicleId || undefined,
         sendEmail,
       });
       setCreatedResult(result);
       await loadSeats();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create Driver account.');
+      setError(err instanceof Error ? err.message : 'Unable to create driver.');
     } finally {
       setSaving(false);
     }
@@ -101,7 +105,7 @@ export default function EnrollDriverScreen() {
     setEmail('');
     setPassword('');
     setPhone('');
-    setVehicle('');
+    setVehicleId(null);
     setError('');
     setCreatedResult(null);
     void loadSeats();
@@ -111,48 +115,41 @@ export default function EnrollDriverScreen() {
     return (
       <ScreenContainer>
         <View style={styles.successHeader}>
-          <Ionicons name="checkmark-circle" size={44} color={palette.statusSafe} />
-          <Text style={[styles.title, { color: palette.textPrimary }]}>Driver Account Created</Text>
-          <Text style={[styles.sub, { color: palette.textSecondary }]}>
-            The driver can now sign in on the DriveGuard mobile app using these credentials.
-          </Text>
+          <Ionicons name="checkmark-circle" size={40} color={palette.statusSafe} />
+          <Text style={[styles.title, { color: palette.textPrimary }]}>Driver created</Text>
         </View>
 
         <SurfaceCard style={styles.card}>
           <View style={styles.rowBetween}>
-            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Driver Name</Text>
-            <Text style={[styles.credValue, { color: palette.textPrimary }]}>{createdResult.driver.name}</Text>
-          </View>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Login Email</Text>
-            <Text style={[styles.credValue, { color: palette.textPrimary }]}>{createdResult.driver.email}</Text>
-          </View>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Assigned Vehicle</Text>
-            <Text style={[styles.credValue, { color: palette.textPrimary }]}>{createdResult.driver.vehicle}</Text>
-          </View>
-          <View style={[styles.passwordBox, { backgroundColor: palette.bgElevated, borderColor: palette.accentPrimary }]}>
-            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Temporary Password</Text>
-            <Text style={[styles.passwordValue, { color: palette.accentPrimary }]} selectable>
-              {createdResult.temporaryPassword ?? 'Set by admin'}
+            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Name</Text>
+            <Text style={[styles.credValue, { color: palette.textPrimary }]} numberOfLines={1}>
+              {createdResult.driver.name}
             </Text>
           </View>
-
           <View style={styles.rowBetween}>
-            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Email Notification</Text>
+            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Email</Text>
+            <Text style={[styles.credValue, { color: palette.textPrimary }]} numberOfLines={1}>
+              {createdResult.driver.email}
+            </Text>
+          </View>
+          <View style={[styles.passwordBox, { backgroundColor: palette.bgElevated, borderColor: palette.accentPrimary }]}>
+            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Temp password</Text>
+            <Text style={[styles.passwordValue, { color: palette.textPrimary }]} selectable>
+              {createdResult.temporaryPassword ?? '—'}
+            </Text>
+          </View>
+          <View style={styles.rowBetween}>
+            <Text style={[styles.credLabel, { color: palette.textSecondary }]}>Email</Text>
             <StatusBadge
-              label={createdResult.emailSent ? 'Emailed via SMTP' : 'Share Manually'}
+              label={createdResult.emailSent ? 'Emailed' : 'Share manually'}
               tone={createdResult.emailSent ? 'safe' : 'caution'}
             />
           </View>
-          {createdResult.emailStatus ? (
-            <Text style={[styles.sub, { color: palette.textSecondary }]}>{createdResult.emailStatus}</Text>
-          ) : null}
         </SurfaceCard>
 
-        <ActionButton label="Done — Back to Fleet" onPress={() => router.back()} />
+        <ActionButton label="Done" onPress={() => router.back()} />
         <ActionButton
-          label="Enroll Another Driver"
+          label="Enroll another"
           variant="secondary"
           disabled={atSeatCap}
           onPress={resetForm}
@@ -163,36 +160,18 @@ export default function EnrollDriverScreen() {
 
   return (
     <ScreenContainer>
-      <View style={styles.topRow}>
-        <ActionButton label="Cancel" variant="ghost" disabled={saving} onPress={() => router.back()} />
-      </View>
-
-      <Text style={[styles.title, { color: palette.textPrimary }]}>Create Driver Account</Text>
+      <ActionButton label="Cancel" variant="ghost" disabled={saving} onPress={() => router.back()} />
+      <Text style={[styles.title, { color: palette.textPrimary }]}>Enroll driver</Text>
       <Text style={[styles.sub, { color: palette.textSecondary }]}>
-        Provision login credentials for a Driver in your organization and optionally send an onboarding email.
+        Seats {seatsUsed}/{seatCap}
       </Text>
-
-      <SurfaceCard style={styles.seatCard}>
-        <View style={styles.rowBetween}>
-          <Text style={[styles.credValue, { color: palette.textPrimary }]}>Driver seats</Text>
-          <StatusBadge
-            label={`${seatsUsed}/${seatCap} used · ${seatsRemaining} left`}
-            tone={atSeatCap ? 'critical' : 'accent'}
-          />
-        </View>
-        <Text style={[styles.sub, { color: palette.textSecondary }]}>
-          {atSeatCap
-            ? 'Seat limit reached. Upgrade to Fleet Pro on the Web Portal or deactivate a driver before enrolling more.'
-            : `Free fleets include ${seatCap} seats; Pro expands capacity. Plans unlock on the DriveGuard Web Portal.`}
-        </Text>
-      </SurfaceCard>
 
       {error ? <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} /> : null}
 
       <SurfaceCard style={styles.card}>
-        <TextField label="Full Name" value={name} onChangeText={setName} placeholder="Jordan Vance" />
+        <TextField label="Name" value={name} onChangeText={setName} placeholder="Jordan Vance" />
         <TextField
-          label="Driver Email"
+          label="Email"
           value={email}
           onChangeText={setEmail}
           autoCapitalize="none"
@@ -201,46 +180,78 @@ export default function EnrollDriverScreen() {
         />
         <View style={styles.pwSection}>
           <TextField
-            label="Temporary Password (Optional)"
+            label="Temp password"
             value={password}
             onChangeText={setPassword}
             autoCapitalize="none"
-            placeholder="Leave blank to auto-generate"
+            placeholder="Blank = auto"
           />
           <ActionButton
-            label="Generate Secure Temporary Password"
+            label="Generate"
             variant="secondary"
             disabled={saving || atSeatCap}
             onPress={() => setPassword(generateSamplePassword())}
           />
         </View>
         <TextField
-          label="Vehicle ID"
-          value={vehicle}
-          onChangeText={setVehicle}
-          autoCapitalize="characters"
-          placeholder="TRK-770"
-        />
-        <TextField
-          label="Phone Number"
+          label="Phone"
           value={phone}
           onChangeText={setPhone}
           keyboardType="phone-pad"
           placeholder="+1-555-0177"
         />
 
-        <View style={styles.switchRow}>
-          <View style={styles.switchText}>
-            <Text style={[styles.credValue, { color: palette.textPrimary }]}>Email Credentials to Driver</Text>
-            <Text style={[styles.sub, { color: palette.textSecondary }]}>
-              Sends welcome email via configured SMTP server.
-            </Text>
+        <Text style={[styles.credValue, { color: palette.textPrimary }]}>Vehicle</Text>
+        {vehicles.length === 0 ? (
+          <Text style={[styles.sub, { color: palette.textSecondary }]}>
+            No vehicles yet. Add some in Vehicles, or leave unassigned.
+          </Text>
+        ) : (
+          <View style={styles.vehicleList}>
+            <Pressable
+              onPress={() => setVehicleId(null)}
+              style={[
+                styles.vehicleChip,
+                {
+                  borderColor: !vehicleId ? palette.accentPrimary : palette.borderHairline,
+                  backgroundColor: !vehicleId ? palette.bgElevated : 'transparent',
+                },
+              ]}
+            >
+              <Text style={{ color: palette.textPrimary, fontSize: Typography.caption }}>Unassigned</Text>
+            </Pressable>
+            {vehicles.map((v) => (
+              <Pressable
+                key={v.id}
+                onPress={() => setVehicleId(v.id)}
+                style={[
+                  styles.vehicleChip,
+                  {
+                    borderColor: vehicleId === v.id ? palette.accentPrimary : palette.borderHairline,
+                    backgroundColor: vehicleId === v.id ? palette.bgElevated : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={{ color: palette.textPrimary, fontSize: Typography.caption }} numberOfLines={1}>
+                  {v.label}
+                </Text>
+              </Pressable>
+            ))}
           </View>
+        )}
+        {selectedVehicle ? (
+          <Text style={[styles.sub, { color: palette.textSecondary }]} numberOfLines={1}>
+            Selected: {selectedVehicle.label}
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={[styles.credValue, { color: palette.textPrimary, flex: 1 }]}>Email credentials</Text>
           <Switch value={sendEmail} onValueChange={setSendEmail} disabled={saving || atSeatCap} />
         </View>
 
         <ActionButton
-          label={atSeatCap ? 'Seat Limit Reached' : 'Create Driver Account'}
+          label={atSeatCap ? 'Seat limit reached' : 'Create driver'}
           loading={saving}
           disabled={atSeatCap}
           onPress={() => void handleEnroll()}
@@ -251,9 +262,6 @@ export default function EnrollDriverScreen() {
 }
 
 const styles = StyleSheet.create({
-  topRow: {
-    flexDirection: 'row',
-  },
   successHeader: {
     alignItems: 'center',
     gap: Spacing.xs,
@@ -265,13 +273,10 @@ const styles = StyleSheet.create({
   },
   sub: {
     fontSize: Typography.bodySm,
-    lineHeight: 20,
+    lineHeight: 18,
   },
   card: {
     gap: Spacing.md,
-  },
-  seatCard: {
-    gap: Spacing.xs,
   },
   pwSection: {
     gap: Spacing.xs,
@@ -279,12 +284,7 @@ const styles = StyleSheet.create({
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: Spacing.md,
-  },
-  switchText: {
-    flex: 1,
-    gap: 2,
   },
   rowBetween: {
     flexDirection: 'row',
@@ -299,6 +299,7 @@ const styles = StyleSheet.create({
   credValue: {
     fontSize: Typography.bodySm,
     fontWeight: '600',
+    flexShrink: 1,
   },
   passwordBox: {
     padding: Spacing.md,
@@ -311,5 +312,17 @@ const styles = StyleSheet.create({
     fontSize: Typography.titleMd,
     fontWeight: '700',
     letterSpacing: 1,
+  },
+  vehicleList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+  },
+  vehicleChip: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    maxWidth: '100%',
   },
 });

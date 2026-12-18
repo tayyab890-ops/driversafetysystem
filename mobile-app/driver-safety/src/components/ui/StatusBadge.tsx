@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Radii, Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Radii, Spacing, Typography } from '../../theme/tokens';
 
 export type BadgeTone = 'neutral' | 'safe' | 'caution' | 'critical' | 'accent';
 
@@ -21,7 +21,7 @@ export function StatusBadge({ label, tone = 'neutral' }: StatusBadgeProps) {
       case 'critical':
         return { bg: palette.statusCriticalBg, fg: palette.statusCritical };
       case 'accent':
-        return { bg: palette.bgElevated, fg: palette.accentPrimary };
+        return { bg: palette.bgElevated, fg: palette.textPrimary };
       default:
         return { bg: palette.bgElevated, fg: palette.textSecondary };
     }
@@ -44,7 +44,7 @@ const styles = StyleSheet.create({
     borderRadius: Radii.sm,
   },
   text: {
+    fontFamily: Fonts.bodySemiBold,
     fontSize: Typography.caption,
-    fontWeight: '600',
   },
 });

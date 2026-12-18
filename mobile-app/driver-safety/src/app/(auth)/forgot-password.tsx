@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
@@ -7,7 +7,9 @@ import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
 import { useAppModules } from '../../modules/appContainer';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Spacing, Type } from '../../theme/tokens';
+
+const RESEND_SECONDS = 45;
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
@@ -18,23 +20,46 @@ export default function ForgotPasswordScreen() {
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [step, setStep] = useState<'request' | 'verify' | 'done'>('request');
-  const [statusMessage, setStatusMessage] = useState('');
+  const [hint, setHint] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
   const handleRequestCode = async () => {
     setError('');
     if (!email.includes('@')) {
-      setError('Enter a valid email address.');
+      setError('Enter a valid email.');
       return;
     }
     setLoading(true);
     try {
-      const msg = await auth.requestPasswordReset(email.trim());
-      setStatusMessage(msg);
+      const res = await auth.requestPasswordReset(email.trim());
+      setHint(res.emailSent === false ? 'If email isn’t configured, check server logs for the code.' : 'Check your inbox.');
       setStep('verify');
+      setCooldown(RESEND_SECONDS);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send reset code.');
+      setError(err instanceof Error ? err.message : 'Unable to send code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (cooldown > 0) return;
+    setLoading(true);
+    setError('');
+    try {
+      await auth.resendOtp(email.trim(), 'password_reset');
+      setCooldown(RESEND_SECONDS);
+      setHint('New code sent.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to resend.');
     } finally {
       setLoading(false);
     }
@@ -43,7 +68,7 @@ export default function ForgotPasswordScreen() {
   const handleCompleteReset = async () => {
     setError('');
     if (code.trim().length < 4 || newPassword.length < 8) {
-      setError('Enter the verification code and an 8+ character password.');
+      setError('Enter the code and a new 8+ character password.');
       return;
     }
     setLoading(true);
@@ -60,9 +85,9 @@ export default function ForgotPasswordScreen() {
   return (
     <ScreenContainer>
       <View style={styles.header}>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Reset Password</Text>
+        <Text style={[styles.title, { color: palette.textPrimary }]}>Reset password</Text>
         <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Request a verification code to reset your password securely.
+          {step === 'request' ? 'We’ll email a 6-digit code.' : step === 'verify' ? hint : 'You can sign in now.'}
         </Text>
       </View>
 
@@ -75,41 +100,44 @@ export default function ForgotPasswordScreen() {
       {step === 'request' ? (
         <SurfaceCard style={styles.card}>
           <TextField
-            label="Account Email"
+            label="Email"
             value={email}
             onChangeText={setEmail}
             autoCapitalize="none"
             keyboardType="email-address"
             placeholder="you@company.com"
           />
-          <ActionButton label="Send Reset Code" loading={loading} onPress={() => void handleRequestCode()} />
+          <ActionButton label="Send code" loading={loading} onPress={() => void handleRequestCode()} />
         </SurfaceCard>
       ) : step === 'verify' ? (
         <SurfaceCard style={styles.card}>
-          <Text style={[styles.msgText, { color: palette.textSecondary }]}>{statusMessage}</Text>
           <TextField
-            label="Verification Code"
+            label="6-digit code"
             value={code}
             onChangeText={setCode}
             keyboardType="number-pad"
-            placeholder="6-digit code"
+            placeholder="000000"
+            maxLength={6}
           />
           <TextField
-            label="New Password (8+ characters)"
+            label="New password"
             value={newPassword}
             onChangeText={setNewPassword}
             secureTextEntry
-            placeholder="Enter new password"
+            placeholder="8+ characters"
           />
-          <ActionButton label="Update Password" loading={loading} onPress={() => void handleCompleteReset()} />
+          <ActionButton label="Update password" loading={loading} onPress={() => void handleCompleteReset()} />
+          <ActionButton
+            label={cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend code'}
+            variant="ghost"
+            disabled={loading || cooldown > 0}
+            onPress={() => void handleResend()}
+          />
         </SurfaceCard>
       ) : (
         <SurfaceCard style={styles.card}>
-          <Text style={[styles.doneTitle, { color: palette.statusSafe }]}>Password Updated</Text>
-          <Text style={[styles.msgText, { color: palette.textSecondary }]}>
-            You can now sign in with your new password.
-          </Text>
-          <ActionButton label="Return to Sign In" onPress={() => router.replace('/(auth)/login')} />
+          <Text style={[styles.doneTitle, { color: palette.statusSafe }]}>Password updated</Text>
+          <ActionButton label="Sign in" onPress={() => router.replace('/(auth)/login')} />
         </SurfaceCard>
       )}
 
@@ -124,21 +152,19 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.sm,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   subtitle: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
   },
   card: {
     gap: Spacing.md,
   },
   msgText: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
   doneTitle: {
-    fontSize: Typography.titleMd,
-    fontWeight: '700',
+    ...Type.titleMd,
   },
 });

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
@@ -28,10 +28,13 @@ from backend.app.models.organization import (
     FLEET_PRO_MAX_DRIVERS,
     Organization,
 )
+from backend.app.models.refresh_token import RefreshToken
 from backend.app.models.session import DrivingSession
 from backend.app.models.superadmin import AuditLog, SuperAdmin
 from backend.app.models.user import User
 from backend.app.services.audit import write_audit_log
+from backend.app.ai.engine_config import invalidate_ai_engine_cache
+from backend.app.services.email import send_temporary_password_email
 from backend.app.services.platform_settings import (
     apply_platform_settings_patch,
     get_or_create_platform_settings,
@@ -58,10 +61,26 @@ class UserPatchRequest(BaseModel):
     is_active: Optional[bool] = None
     must_change_password: Optional[bool] = None
     name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(default=None, max_length=32)
+    vehicle_id: Optional[str] = Field(default=None, max_length=100)
+    role: Optional[str] = Field(default=None, pattern="^(driver|admin)$")
+    organization_id: Optional[str] = None
+    email_verified: Optional[bool] = None
+    is_org_owner: Optional[bool] = None
 
 
 class ResetPasswordRequest(BaseModel):
-    temporary_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    temporary_password: Optional[str] = Field(default=None, max_length=128)
+    send_email: bool = False
+
+    @field_validator("temporary_password", mode="before")
+    @classmethod
+    def empty_password_to_none(cls, value: object) -> object:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
 
 class VerifyInvoiceRequest(BaseModel):
@@ -186,37 +205,75 @@ def _ai_runtime_status() -> Dict[str, Any]:
                 for f in os.listdir(pretrained)
                 if f.endswith((".pt", ".onnx", ".pb", ".tflite"))
             ]
+            weights_dir = os.path.join(pretrained, "weights")
+            if os.path.isdir(weights_dir):
+                for f in os.listdir(weights_dir):
+                    if f.endswith((".pt", ".onnx")):
+                        files.append(f"weights/{f}")
     except Exception:
         files = []
 
-    phone_available = any("yolo" in f.lower() or f.endswith(".pt") for f in files)
+    phone_files = [
+        f for f in files if f.lower() in ("yolov8n.pt", "phone_yolov8n.pt") or "phone" in f.lower()
+    ]
     weapon_files = [
         f
         for f in files
         if any(k in f.lower() for k in ("weapon", "gun", "knife", "threat"))
-        or f.endswith(".onnx")
+        or f.lower().endswith("weights/best.pt")
+        or f.lower() == "weights/best.pt"
     ]
+    # Prefer dedicated weapon_yolov8n.pt over generic best.pt listing
+    weapon_ready = any(
+        "weapon" in f.lower() or "threat" in f.lower() or f.lower() == "weights/best.pt"
+        for f in files
+    )
+
+    weapon_note = (
+        "Loaded: Subh775/Threat-Detection-YOLOv8n (Gun, knife, grenade, explosion). "
+        "Real inference only — no simulation."
+        if weapon_ready
+        else "Missing weapon_yolov8n.pt in pretrained_models. Detector reports unavailable (no fake alerts)."
+    )
+
     return {
         "pretrainedDir": pretrained,
         "modelFiles": files,
         "modules": {
-            "faceMediaPipe": {"available": True, "label": "MediaPipe Face Mesh"},
-            "drowsiness": {"available": True, "label": "EAR / MAR Drowsiness"},
-            "distraction": {"available": True, "label": "Head-pose Distraction"},
+            "faceMediaPipe": {
+                "available": True,
+                "label": "MediaPipe Face Mesh",
+                "note": "468 landmarks → EAR / MAR / head pose",
+            },
+            "drowsiness": {
+                "available": True,
+                "label": "EAR / MAR Drowsiness",
+                "note": "Geometry rules on MediaPipe landmarks",
+            },
+            "distraction": {
+                "available": True,
+                "label": "Head-pose Distraction",
+                "note": "Yaw / pitch vs calibrated neutral (looking down ≠ phone)",
+            },
             "phoneDetection": {
-                "available": phone_available or any(f.endswith(".pt") for f in files),
+                "available": bool(phone_files) or any(f.lower() == "yolov8n.pt" for f in files),
                 "label": "YOLOv8 Phone Object Detection",
-                "note": "Requires yolov8n.pt (auto-download or pretrained_models)",
+                "note": "COCO cell-phone class via yolov8n.pt",
+                "modelFiles": phone_files or [f for f in files if f.lower() == "yolov8n.pt"],
             },
             "weaponDetection": {
-                "available": bool(weapon_files),
-                "label": "Threat / Weapon Detector",
+                "available": weapon_ready,
+                "label": "Threat / Weapon YOLO",
+                "note": weapon_note,
                 "modelFiles": weapon_files,
+                "source": "https://huggingface.co/Subh775/Threat-Detection-YOLOv8n",
+                "classes": ["Gun", "explosion", "grenade", "knife"],
+                "isSimulation": False,
             },
             "accidentDetection": {
                 "available": True,
                 "label": "Mobile IMU / GPS Collision Rules",
-                "note": "On-device mobile module; thresholds controlled here",
+                "note": "On-device mobile module; thresholds controlled here (Order 3)",
             },
         },
     }
@@ -339,7 +396,7 @@ def list_organizations(
     org_type: Optional[str] = Query(None),
     plan_tier: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(100, ge=1, le=500),
 ):
     q = db.query(Organization)
     if search:
@@ -455,6 +512,39 @@ def patch_organization(
     return _org_stats(db, org)
 
 
+@router.delete("/organizations/{org_id}")
+def delete_organization(
+    org_id: str,
+    request: Request,
+    admin: SuperAdmin = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    org = db.query(Organization).filter(Organization.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+
+    member_count = db.query(User).filter(User.organization_id == org.id).count()
+    write_audit_log(
+        db,
+        actor=admin,
+        action="organization.delete",
+        target_type="organization",
+        target_id=org.id,
+        before={
+            "name": org.name,
+            "orgType": org.org_type,
+            "planTier": org.plan_tier,
+            "memberCount": member_count,
+        },
+        detail=f"Deleted organization {org.name}; members detached (SET NULL).",
+        request=request,
+    )
+    # Users / invoices / sessions FK ondelete=SET NULL; vehicles CASCADE.
+    db.delete(org)
+    db.commit()
+    return {"deleted": True, "id": org_id, "membersDetached": member_count}
+
+
 # ---------------------------------------------------------------------------
 # Users (tenant)
 # ---------------------------------------------------------------------------
@@ -469,7 +559,7 @@ def list_users(
     organization_id: Optional[str] = Query(None),
     is_active: Optional[bool] = Query(None),
     page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(100, ge=1, le=500),
 ):
     q = db.query(User)
     if search:
@@ -496,30 +586,65 @@ def list_users(
     for u in rows:
         org = org_map.get(u.organization_id)
         ent = db.query(PlanEntitlement).filter(PlanEntitlement.user_id == u.id).first()
-        result.append(
-            {
-                "id": u.id,
-                "name": u.name,
-                "email": u.email,
-                "role": u.role,
-                "isActive": u.is_active,
-                "isOrgOwner": bool(u.is_org_owner),
-                "mustChangePassword": bool(u.must_change_password),
-                "organizationId": u.organization_id,
-                "organizationName": org.name if org else None,
-                "orgType": org.org_type if org else None,
-                "planTier": (org.plan_tier if org else (ent.tier if ent else None)),
-                "vehicleId": u.vehicle_id,
-                "phone": u.phone,
-                "createdAt": u.created_at.isoformat() if u.created_at else None,
-            }
-        )
+        result.append(_serialize_user_row(u, org, ent))
 
     return {
         "users": result,
         "total": total,
         "page": page,
         "pages": max(1, (total + limit - 1) // limit),
+    }
+
+
+def _serialize_user_row(
+    u: User,
+    org: Optional[Organization] = None,
+    ent: Optional[PlanEntitlement] = None,
+) -> dict:
+    return {
+        "id": u.id,
+        "name": u.name,
+        "email": u.email,
+        "role": u.role,
+        "isActive": u.is_active,
+        "isOrgOwner": bool(getattr(u, "is_org_owner", False)),
+        "mustChangePassword": bool(u.must_change_password),
+        "emailVerified": bool(getattr(u, "email_verified", True)),
+        "pendingEmail": getattr(u, "pending_email", None),
+        "organizationId": u.organization_id,
+        "organizationName": org.name if org else None,
+        "orgType": org.org_type if org else None,
+        "planTier": (org.plan_tier if org else (ent.tier if ent else None)),
+        "vehicleId": u.vehicle_id,
+        "phone": u.phone,
+        "avatar": u.avatar,
+        "oauthProvider": u.oauth_provider,
+        "createdAt": u.created_at.isoformat() if u.created_at else None,
+        "updatedAt": u.updated_at.isoformat() if u.updated_at else None,
+    }
+
+
+@router.get("/users/{user_id}")
+def get_user(
+    user_id: str,
+    admin: SuperAdmin = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    org = (
+        db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if user.organization_id
+        else None
+    )
+    ent = db.query(PlanEntitlement).filter(PlanEntitlement.user_id == user.id).first()
+    trip_count = db.query(DrivingSession).filter(DrivingSession.driver_id == user.id).count()
+    alert_count = db.query(SafetyAlert).filter(SafetyAlert.driver_id == user.id).count()
+    return {
+        **_serialize_user_row(user, org, ent),
+        "tripCount": trip_count,
+        "alertCount": alert_count,
     }
 
 
@@ -537,20 +662,57 @@ def patch_user(
 
     before = {
         "name": user.name,
+        "email": user.email,
+        "role": user.role,
+        "phone": user.phone,
+        "vehicleId": user.vehicle_id,
+        "organizationId": user.organization_id,
         "isActive": user.is_active,
         "mustChangePassword": user.must_change_password,
+        "emailVerified": bool(getattr(user, "email_verified", True)),
+        "isOrgOwner": bool(getattr(user, "is_org_owner", False)),
     }
+
     if payload.name is not None:
         user.name = payload.name.strip()
+    if payload.email is not None:
+        new_email = str(payload.email).strip().lower()
+        clash = db.query(User).filter(User.email == new_email, User.id != user.id).first()
+        if clash:
+            raise HTTPException(status_code=409, detail="That email is already in use.")
+        user.email = new_email
+        user.pending_email = None
+    if payload.phone is not None:
+        user.phone = payload.phone.strip()[:32] or None
+    if payload.vehicle_id is not None:
+        user.vehicle_id = payload.vehicle_id.strip()[:100] or None
+    if payload.role is not None:
+        user.role = payload.role
+    if payload.organization_id is not None:
+        org_id = payload.organization_id.strip() or None
+        if org_id and not db.query(Organization).filter(Organization.id == org_id).first():
+            raise HTTPException(status_code=404, detail="Organization not found.")
+        user.organization_id = org_id
     if payload.is_active is not None:
         user.is_active = payload.is_active
     if payload.must_change_password is not None:
         user.must_change_password = payload.must_change_password
+    if payload.email_verified is not None:
+        user.email_verified = payload.email_verified
+    if payload.is_org_owner is not None:
+        user.is_org_owner = payload.is_org_owner
 
     after = {
         "name": user.name,
+        "email": user.email,
+        "role": user.role,
+        "phone": user.phone,
+        "vehicleId": user.vehicle_id,
+        "organizationId": user.organization_id,
         "isActive": user.is_active,
         "mustChangePassword": user.must_change_password,
+        "emailVerified": bool(user.email_verified),
+        "isOrgOwner": bool(user.is_org_owner),
     }
     write_audit_log(
         db,
@@ -563,7 +725,39 @@ def patch_user(
         request=request,
     )
     db.commit()
-    return {"id": user.id, **after}
+    db.refresh(user)
+    org = (
+        db.query(Organization).filter(Organization.id == user.organization_id).first()
+        if user.organization_id
+        else None
+    )
+    ent = db.query(PlanEntitlement).filter(PlanEntitlement.user_id == user.id).first()
+    return _serialize_user_row(user, org, ent)
+
+
+@router.delete("/users/{user_id}")
+def delete_user(
+    user_id: str,
+    request: Request,
+    admin: SuperAdmin = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    write_audit_log(
+        db,
+        actor=admin,
+        action="user.delete",
+        target_type="user",
+        target_id=user.id,
+        before={"email": user.email, "role": user.role, "organizationId": user.organization_id},
+        detail=f"Deleted user {user.email}",
+        request=request,
+    )
+    db.delete(user)
+    db.commit()
+    return {"deleted": True, "id": user_id}
 
 
 @router.post("/users/{user_id}/reset-password")
@@ -583,19 +777,33 @@ def reset_user_password(
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     temp = (payload.temporary_password or "").strip()
     if not temp:
-        temp = f"DG-{''.join(secrets.choice(alphabet) for _ in range(4))}-{''.join(secrets.choice(alphabet) for _ in range(4))}!"
+        temp = (
+            f"DG-{''.join(secrets.choice(alphabet) for _ in range(4))}-"
+            f"{''.join(secrets.choice(alphabet) for _ in range(4))}!"
+        )
     if len(temp) < 8:
         raise HTTPException(status_code=422, detail="Temporary password must be at least 8 characters.")
 
     user.hashed_password = hash_password(temp)
     user.must_change_password = True
+    db.query(RefreshToken).filter(RefreshToken.user_id == user.id).update({"revoked": True})
+
+    email_result: dict = {"sent": False, "mode": "skipped", "detail": "Email not requested."}
+    if payload.send_email:
+        email_result = send_temporary_password_email(
+            user.email,
+            user.name,
+            temp,
+            context="password_reset",
+        )
+
     write_audit_log(
         db,
         actor=admin,
         action="user.reset_password",
         target_type="user",
         target_id=user.id,
-        detail="Password reset by platform superadmin",
+        detail=f"Password reset by platform superadmin; emailSent={bool(email_result.get('sent'))}",
         request=request,
     )
     db.commit()
@@ -603,6 +811,9 @@ def reset_user_password(
         "id": user.id,
         "temporaryPassword": temp,
         "mustChangePassword": True,
+        "emailSent": bool(email_result.get("sent")),
+        "emailMode": str(email_result.get("mode", "")),
+        "emailStatus": str(email_result.get("detail", "")),
     }
 
 
@@ -617,7 +828,7 @@ def list_all_invoices(
     db: Session = Depends(get_db),
     status_filter: Optional[str] = Query(None, alias="status"),
     page: int = Query(1, ge=1),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(100, ge=1, le=500),
 ):
     q = db.query(BillingInvoice)
     if status_filter and status_filter != "all":
@@ -767,6 +978,7 @@ def patch_ai_config(
     )
     db.commit()
     db.refresh(row)
+    invalidate_ai_engine_cache()
     return serialize_platform_settings(row)
 
 

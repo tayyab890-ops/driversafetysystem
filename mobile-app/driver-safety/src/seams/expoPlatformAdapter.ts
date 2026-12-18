@@ -163,7 +163,7 @@ export class ExpoNativePlatformAdapter implements DevicePlatform {
     Speech.stop();
     Speech.speak(text, {
       volume: Math.max(0, Math.min(1, volume)),
-      rate: 1.02,
+      rate: 1.18,
       pitch: 1.0,
     });
   }

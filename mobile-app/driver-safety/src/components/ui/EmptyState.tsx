@@ -2,7 +2,8 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Spacing, Typography } from '../../theme/tokens';
+import { BrandLogo } from '../brand/BrandLogo';
 import { ActionButton } from './ActionButton';
 
 interface EmptyStateProps {
@@ -23,6 +24,9 @@ export function EmptyState({
   const { palette } = useCalmTheme();
   return (
     <View style={styles.container}>
+      <View style={styles.mark} accessibilityElementsHidden importantForAccessibility="no">
+        <BrandLogo variant="icon" width={56} />
+      </View>
       <Ionicons name={icon} size={36} color={palette.textSecondary} />
       <Text style={[styles.title, { color: palette.textPrimary }]}>{title}</Text>
       <Text style={[styles.desc, { color: palette.textSecondary }]}>{description}</Text>
@@ -41,12 +45,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     gap: Spacing.sm,
   },
+  mark: {
+    opacity: 0.06,
+  },
   title: {
+    fontFamily: Fonts.heading,
     fontSize: Typography.subtitle,
-    fontWeight: '600',
     textAlign: 'center',
   },
   desc: {
+    fontFamily: Fonts.body,
     fontSize: Typography.bodySm,
     textAlign: 'center',
     lineHeight: 20,

@@ -1,9 +1,11 @@
 import { Redirect } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { BrandLogo } from '../components/brand/BrandLogo';
+import { GuardLine } from '../components/brand/GuardLine';
 import { useAppModules } from '../modules/appContainer';
 import { useCalmTheme } from '../theme/ThemeProvider';
-import { Spacing, Typography } from '../theme/tokens';
+import { Fonts, Spacing, Typography } from '../theme/tokens';
 
 export default function IndexGate() {
   const { auth, session, hydrated } = useAppModules();
@@ -21,10 +23,11 @@ export default function IndexGate() {
   if (!hydrated || !onboardingChecked) {
     return (
       <View style={[styles.center, { backgroundColor: palette.bgCanvas }]}>
-        <ActivityIndicator size="large" color={palette.accentPrimary} />
-        <Text style={[styles.loadingText, { color: palette.textSecondary }]}>
-          Loading DriveGuard AI...
-        </Text>
+        <BrandLogo variant="icon" width={72} />
+        <View style={styles.loader}>
+          <GuardLine mode="loading" />
+        </View>
+        <Text style={[styles.loadingText, { color: palette.textSecondary }]}>Loading</Text>
       </View>
     );
   }
@@ -51,8 +54,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: Spacing.md,
   },
+  loader: {
+    width: 160,
+  },
   loadingText: {
-    fontSize: Typography.bodySm,
-    fontWeight: '500',
+    fontFamily: Fonts.bodyMedium,
+    fontSize: Typography.body,
   },
 });

@@ -8,6 +8,7 @@ export interface ThemePalette {
   textSecondary: string;
   accentPrimary: string;
   accentText: string;
+  ink: string;
   statusSafe: string;
   statusSafeBg: string;
   statusCaution: string;
@@ -18,14 +19,15 @@ export interface ThemePalette {
 
 export const DAY_PALETTE: ThemePalette = {
   mode: 'day',
-  bgCanvas: '#F6F7F8',
+  bgCanvas: '#FFFFFF',
   bgSurface: '#FFFFFF',
-  bgElevated: '#EEF1F4',
-  borderHairline: '#DCE1E7',
-  textPrimary: '#11161B',
-  textSecondary: '#525E6B',
-  accentPrimary: '#1D63B8',
+  bgElevated: '#F4F4F5',
+  borderHairline: '#000000',
+  textPrimary: '#000000',
+  textSecondary: '#3F3F46',
+  accentPrimary: '#4F46E5',
   accentText: '#FFFFFF',
+  ink: '#000000',
   statusSafe: '#137A4B',
   statusSafeBg: '#E6F5ED',
   statusCaution: '#B45309',
@@ -36,38 +38,40 @@ export const DAY_PALETTE: ThemePalette = {
 
 export const NIGHT_PALETTE: ThemePalette = {
   mode: 'night',
-  bgCanvas: '#0F1419',
-  bgSurface: '#171E26',
-  bgElevated: '#1F2933',
-  borderHairline: '#28333F',
-  textPrimary: '#F2F5F7',
-  textSecondary: '#9BA7B4',
-  accentPrimary: '#4C9AFF',
-  accentText: '#0A1016',
+  bgCanvas: '#0F172A',
+  bgSurface: '#0F172A',
+  bgElevated: '#1E293B',
+  borderHairline: '#FFFFFF',
+  textPrimary: '#FFFFFF',
+  textSecondary: '#CBD5E1',
+  accentPrimary: '#4F46E5',
+  accentText: '#FFFFFF',
+  ink: '#FFFFFF',
   statusSafe: '#34D399',
-  statusSafeBg: '#0D2E22',
+  statusSafeBg: '#052E1C',
   statusCaution: '#FBBF24',
-  statusCautionBg: '#33240B',
+  statusCautionBg: '#3B2A08',
   statusCritical: '#F87171',
-  statusCriticalBg: '#3B1518',
+  statusCriticalBg: '#3F1212',
 };
 
 export const DRIVE_OLED_PALETTE: ThemePalette = {
   mode: 'oled',
   bgCanvas: '#000000',
-  bgSurface: '#0D1117',
-  bgElevated: '#161B22',
-  borderHairline: '#21262D',
+  bgSurface: '#000000',
+  bgElevated: '#111111',
+  borderHairline: '#FFFFFF',
   textPrimary: '#FFFFFF',
-  textSecondary: '#B0BAC5',
-  accentPrimary: '#4C9AFF',
-  accentText: '#000000',
-  statusSafe: '#22C55E',
-  statusSafeBg: '#072212',
-  statusCaution: '#F59E0B',
-  statusCautionBg: '#2B1B04',
-  statusCritical: '#EF4444',
-  statusCriticalBg: '#360B0E',
+  textSecondary: '#D4D4D8',
+  accentPrimary: '#4F46E5',
+  accentText: '#FFFFFF',
+  ink: '#FFFFFF',
+  statusSafe: '#34D399',
+  statusSafeBg: '#052E1C',
+  statusCaution: '#FBBF24',
+  statusCautionBg: '#3B2A08',
+  statusCritical: '#F87171',
+  statusCriticalBg: '#3F1212',
 };
 
 export const Spacing = {
@@ -80,21 +84,42 @@ export const Spacing = {
 } as const;
 
 export const Radii = {
-  sm: 8,
-  md: 12,
-  lg: 16,
+  sm: 2,
+  md: 2,
+  lg: 2,
   full: 999,
 } as const;
 
-/** Minimum 12pt typography floor across the entire app (no 9px-11px micro-slop). */
+export const Fonts = {
+  body: 'InstrumentSans_400Regular',
+  bodyMedium: 'InstrumentSans_500Medium',
+  bodySemiBold: 'InstrumentSans_600SemiBold',
+  bodyBold: 'InstrumentSans_700Bold',
+  heading: 'Outfit_600SemiBold',
+  headingBold: 'Outfit_700Bold',
+  headingExtraBold: 'Outfit_700Bold',
+} as const;
+
 export const Typography = {
   driveHero: 42,
-  titleLg: 26,
-  titleMd: 20,
-  subtitle: 17,
+  titleLg: 28,
+  titleMd: 22,
+  subtitle: 18,
   body: 16,
   bodySm: 14,
-  caption: 12,
+  caption: 13,
+} as const;
+
+export const Type = {
+  body: { fontFamily: Fonts.body, fontSize: Typography.body } as const,
+  bodySm: { fontFamily: Fonts.body, fontSize: Typography.bodySm } as const,
+  bodyMedium: { fontFamily: Fonts.bodyMedium, fontSize: Typography.body } as const,
+  caption: { fontFamily: Fonts.bodyMedium, fontSize: Typography.caption } as const,
+  label: { fontFamily: Fonts.bodySemiBold, fontSize: Typography.bodySm } as const,
+  subtitle: { fontFamily: Fonts.heading, fontSize: Typography.subtitle } as const,
+  titleMd: { fontFamily: Fonts.headingBold, fontSize: Typography.titleMd } as const,
+  titleLg: { fontFamily: Fonts.headingBold, fontSize: Typography.titleLg } as const,
+  driveHero: { fontFamily: Fonts.headingExtraBold, fontSize: Typography.driveHero } as const,
 } as const;
 
 export const TouchTargets = {

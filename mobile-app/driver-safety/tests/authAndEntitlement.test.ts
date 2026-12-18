@@ -14,14 +14,17 @@ test('AuthSession registers Fleet Manager organizations, uses single-flight 401 
   const oauth = new FakeOAuthAdapter();
   const auth = new AuthSession(transport, platform, oauth);
 
-  // Register Fleet Manager (Admin) + Organization (starts free with 3 seats)
-  const adminSession = await auth.registerFleetAdmin({
+  // Register Fleet Manager — email OTP required before session tokens
+  const pending = await auth.registerFleetAdmin({
     organizationName: 'NorthStar Freight',
     name: 'Elena Rostova',
     email: 'elena@northstar.io',
     password: 'StrongPassword#2026',
     phone: '+1-555-0111',
   });
+  assert.equal(pending.requiresEmailVerification, true);
+  assert.equal(pending.email, 'elena@northstar.io');
+  const adminSession = await auth.verifyEmail('elena@northstar.io', '482910');
   assert.equal(adminSession.account.role, 'admin');
   assert.equal(adminSession.account.organizationName, 'NorthStar Freight');
   assert.equal(adminSession.account.orgType, 'fleet');
@@ -67,12 +70,14 @@ test('AuthSession registers Personal Driver with trip-quota entitlement and driv
   const auth = new AuthSession(transport, platform, oauth);
   const entitlement = new PlanEntitlement(transport, auth, platform);
 
-  const personal = await auth.registerPersonalDriver({
+  const pending = await auth.registerPersonalDriver({
     name: 'Jordan Solo',
     email: 'jordan.solo@driveguard.ai',
     password: 'StrongPassword#2026',
     vehicleId: 'CAR-1',
   });
+  assert.equal(pending.requiresEmailVerification, true);
+  const personal = await auth.verifyEmail('jordan.solo@driveguard.ai', '482910');
   assert.equal(personal.account.role, 'driver');
   assert.equal(personal.account.orgType, 'personal');
   assert.equal(personal.account.isOrgOwner, true);
@@ -105,12 +110,13 @@ test('Fleet free seat limit blocks fourth enroll; PlanEntitlement ignores trip q
   const auth = new AuthSession(transport, platform, oauth);
   const entitlement = new PlanEntitlement(transport, auth, platform);
 
-  const admin = await auth.registerFleetAdmin({
+  await auth.registerFleetAdmin({
     organizationName: 'Seat Cap Fleet',
     name: 'Cap Admin',
     email: 'cap.admin@driveguard.ai',
     password: 'StrongPassword#2026',
   });
+  const admin = await auth.verifyEmail('cap.admin@driveguard.ai', '482910');
 
   for (let i = 0; i < 3; i += 1) {
     const enrolled = await transport.enrollDriver(admin.accessToken, {

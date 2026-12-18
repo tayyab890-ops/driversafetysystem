@@ -28,6 +28,9 @@ export default function AdminGroupLayout() {
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="driver/[id]" options={{ presentation: 'card' }} />
       <Stack.Screen name="enroll-driver" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="vehicles" options={{ presentation: 'card' }} />
+      <Stack.Screen name="profile" options={{ presentation: 'card' }} />
+      <Stack.Screen name="about" options={{ presentation: 'card' }} />
       <Stack.Screen name="session/[id]" options={{ presentation: 'card' }} />
       <Stack.Screen name="alert/[id]" options={{ presentation: 'modal' }} />
       <Stack.Screen name="analytics" options={{ presentation: 'card' }} />

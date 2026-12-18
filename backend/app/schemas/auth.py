@@ -100,8 +100,46 @@ class UserResponse(BaseModel):
     avatar: Optional[str] = None
     is_active: bool
     must_change_password: bool = False
+    email_verified: bool = True
+    pending_email: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
+
+class RegisterPendingResponse(BaseModel):
+    requiresEmailVerification: bool = True
+    email: str
+    emailSent: bool
+    emailMode: str
+    emailStatus: str
+    message: str = "Enter the 6-digit code sent to your email."
+
+
+class VerifyEmailRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=4, max_length=32)
+    device_id: Optional[str] = "default"
+    platform: Optional[str] = "mobile"
+
+
+class ResendOtpRequest(BaseModel):
+    email: EmailStr
+    purpose: str = Field(default="signup_verify")  # signup_verify | password_reset | email_change
+
+
+class RequestEmailChangeRequest(BaseModel):
+    new_email: EmailStr
+
+
+class ConfirmEmailChangeRequest(BaseModel):
+    code: str = Field(..., min_length=4, max_length=32)
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+    emailSent: bool = False
+    emailMode: str = "unknown"
+    emailStatus: str = ""
 
 
 TokenResponse.model_rebuild()

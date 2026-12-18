@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Radii, Spacing, TouchTargets, Typography } from '../../theme/tokens';
+import { Fonts, Radii, Spacing, TouchTargets, Typography } from '../../theme/tokens';
 
 interface TextFieldProps extends TextInputProps {
   label: string;
@@ -44,18 +44,19 @@ const styles = StyleSheet.create({
     gap: Spacing.xs + 2,
   },
   label: {
+    fontFamily: Fonts.bodySemiBold,
     fontSize: Typography.bodySm,
-    fontWeight: '600',
   },
   input: {
     minHeight: TouchTargets.standardMinHeight,
     borderWidth: 1,
     borderRadius: Radii.md,
     paddingHorizontal: Spacing.md,
+    fontFamily: Fonts.body,
     fontSize: Typography.body,
   },
   error: {
+    fontFamily: Fonts.bodyMedium,
     fontSize: Typography.caption,
-    fontWeight: '500',
   },
 });

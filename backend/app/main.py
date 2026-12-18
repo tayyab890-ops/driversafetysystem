@@ -32,6 +32,7 @@ from backend.app.api.routes.alerts import router as alerts_router
 from backend.app.api.routes.billing_and_devices import router as billing_router
 from backend.app.api.routes.superadmin_auth import router as superadmin_auth_router
 from backend.app.api.routes.superadmin import router as superadmin_router
+from backend.app.api.routes.public_contact import router as public_contact_router
 
 # Import WebSocket handlers
 from backend.app.websocket.monitoring import (
@@ -39,6 +40,7 @@ from backend.app.websocket.monitoring import (
     driver_dashboard_websocket,
     admin_dashboard_websocket,
 )
+from backend.app.websocket.ai_lab import superadmin_ai_lab_websocket
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +89,7 @@ app.include_router(alerts_router, prefix=settings.API_PREFIX)
 app.include_router(billing_router, prefix=settings.API_PREFIX)
 app.include_router(superadmin_auth_router, prefix=settings.API_PREFIX)
 app.include_router(superadmin_router, prefix=settings.API_PREFIX)
+app.include_router(public_contact_router, prefix=settings.API_PREFIX)
 
 
 # Mount WebSockets
@@ -103,6 +106,12 @@ async def ws_driver_dashboard_endpoint(websocket: WebSocket, user_id: str, token
 @app.websocket("/ws/dashboard/admin")
 async def ws_admin_dashboard_endpoint(websocket: WebSocket, token: str = None):
     await admin_dashboard_websocket(websocket, token)
+
+
+@app.websocket("/ws/superadmin/ai-lab")
+async def ws_superadmin_ai_lab_endpoint(websocket: WebSocket, token: str = None):
+    """Sessionless live AI test for platform superadmins (no drive session)."""
+    await superadmin_ai_lab_websocket(websocket, token)
 
 
 @app.get("/")

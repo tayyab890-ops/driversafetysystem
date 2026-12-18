@@ -108,6 +108,48 @@ def send_driver_credentials_email(
     return send_email(to_email, subject, text_body, html_body)
 
 
+def send_temporary_password_email(
+    to_email: str,
+    user_name: str,
+    temp_password: str,
+    *,
+    context: str = "password_reset",
+) -> Dict[str, object]:
+    """
+    Platform / support temporary credentials email (signup enroll or superadmin reset).
+    Uses the shared SMTP send_email path.
+    """
+    if context == "enroll":
+        subject = "DriveGuard AI — Your account credentials"
+        intro = "An administrator created or reset credentials for your DriveGuard AI account."
+    else:
+        subject = "DriveGuard AI — Temporary password"
+        intro = "A platform administrator reset your DriveGuard AI password."
+
+    text_body = (
+        f"Hello {user_name},\n\n"
+        f"{intro}\n\n"
+        f"  Email: {to_email}\n"
+        f"  Temporary Password: {temp_password}\n\n"
+        f"Sign in and change your password as soon as possible.\n\n"
+        f"If you did not expect this message, contact support immediately."
+    )
+    html_body = f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; color: #1e293b;">
+      <h2 style="color: #0f766e;">Temporary password</h2>
+      <p>Hello <strong>{user_name}</strong>,</p>
+      <p>{intro}</p>
+      <div style="background: #f1f5f9; border-radius: 10px; padding: 16px; margin: 16px 0;">
+        <p style="margin: 4px 0;"><strong>Email:</strong> {to_email}</p>
+        <p style="margin: 4px 0;"><strong>Temporary Password:</strong> <code>{temp_password}</code></p>
+      </div>
+      <p>Sign in and change your password promptly.</p>
+      <p style="color: #64748b; font-size: 13px;">DriveGuard AI Platform</p>
+    </div>
+    """
+    return send_email(to_email, subject, text_body, html_body)
+
+
 def send_password_reset_email(to_email: str, code: str) -> Dict[str, object]:
     subject = "DriveGuard AI — Password Reset Verification Code"
     text_body = (

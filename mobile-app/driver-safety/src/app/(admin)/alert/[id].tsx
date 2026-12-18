@@ -119,10 +119,39 @@ export default function AdminAlertTriageScreen() {
             <Text style={[styles.title, { color: palette.textPrimary }]}>{alert.title}</Text>
             <Text style={[styles.sub, { color: palette.textSecondary }]}>{alert.description}</Text>
             <Text style={[styles.caption, { color: palette.textSecondary }]}>
-              Driver: {alert.driverName} • Vehicle: {alert.vehicle} •{' '}
+              Category: {alert.category} • Driver: {alert.driverName} • Vehicle: {alert.vehicle} •{' '}
               {new Date(alert.timestamp).toLocaleString()}
             </Text>
           </SurfaceCard>
+
+          {alert.category === 'weapon' || alert.metadata?.requiresVerification ? (
+            <SurfaceCard style={styles.card}>
+              <Text style={[styles.title, { color: palette.textPrimary, fontSize: Typography.subtitle }]}>
+                Unconfirmed weapon candidate
+              </Text>
+              <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                YOLO flagged a cabin object (Gun / knife / grenade / explosion). This is not verified.
+                Review with the driver before escalating to law enforcement.
+              </Text>
+              {alert.metadata?.objectClass ? (
+                <Text style={[styles.caption, { color: palette.textSecondary }]}>
+                  Model class: {alert.metadata.objectClass}
+                </Text>
+              ) : null}
+            </SurfaceCard>
+          ) : null}
+
+          {alert.category === 'phone' ? (
+            <SurfaceCard style={styles.card}>
+              <Text style={[styles.title, { color: palette.textPrimary, fontSize: Typography.subtitle }]}>
+                Phone object detection
+              </Text>
+              <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                Server YOLO detected a phone in the cabin feed. Coach the driver; head-down alone is not
+                treated as a phone object.
+              </Text>
+            </SurfaceCard>
+          ) : null}
 
           {driverPhone ? (
             <ActionButton

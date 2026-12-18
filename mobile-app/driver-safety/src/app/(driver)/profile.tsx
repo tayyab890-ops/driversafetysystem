@@ -11,12 +11,17 @@ import { Spacing, Typography } from '../../theme/tokens';
 
 export default function DriverProfileScreen() {
   const router = useRouter();
-  const { session, auth, transport } = useAppModules();
+  const { session, auth } = useAppModules();
   const { palette } = useCalmTheme();
 
+  const isPersonal = session?.account.orgType === 'personal';
   const [name, setName] = useState(session?.account.name ?? '');
-  const [vehicleId, setVehicleId] = useState(session?.account.vehicleId ?? '');
   const [phone, setPhone] = useState(session?.account.phone ?? '');
+  const [vehicleId, setVehicleId] = useState(session?.account.vehicleId ?? '');
+
+  const [newEmail, setNewEmail] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [emailStep, setEmailStep] = useState<'idle' | 'code'>('idle');
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -33,17 +38,54 @@ export default function DriverProfileScreen() {
     }
     setSaving(true);
     try {
-      const updated = await auth.authenticatedCall((tok) =>
-        transport.updateDriverProfile(tok, {
-          name: name.trim(),
-          vehicleId: vehicleId.trim(),
-          phone: phone.trim(),
-        }),
-      );
-      await auth.updateCachedAccount(updated);
-      setMessage('Profile updated.');
+      await auth.updateProfile({
+        name: name.trim(),
+        phone: phone.trim(),
+        vehicleId: isPersonal ? vehicleId.trim() : undefined,
+      });
+      setMessage('Profile saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update profile.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRequestEmailChange = async () => {
+    setError('');
+    setMessage('');
+    if (!newEmail.includes('@')) {
+      setError('Enter a valid new email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await auth.requestEmailChange(newEmail.trim());
+      setEmailStep('code');
+      setMessage('Code sent to new email.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start email change.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmEmailChange = async () => {
+    setError('');
+    setMessage('');
+    if (emailCode.trim().length < 4) {
+      setError('Enter the verification code.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await auth.confirmEmailChange(emailCode.trim());
+      setEmailStep('idle');
+      setNewEmail('');
+      setEmailCode('');
+      setMessage('Email updated.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to confirm email.');
     } finally {
       setSaving(false);
     }
@@ -53,7 +95,7 @@ export default function DriverProfileScreen() {
     setError('');
     setMessage('');
     if (!currentPassword || newPassword.length < 8) {
-      setError('Enter your current password and a new 8+ character password.');
+      setError('Enter current password and a new 8+ character password.');
       return;
     }
     setSaving(true);
@@ -75,7 +117,10 @@ export default function DriverProfileScreen() {
         <ActionButton label="Back" variant="ghost" onPress={() => router.back()} />
       </View>
 
-      <Text style={[styles.title, { color: palette.textPrimary }]}>Profile & Password</Text>
+      <Text style={[styles.title, { color: palette.textPrimary }]}>Profile</Text>
+      <Text style={[styles.caption, { color: palette.textSecondary }]} numberOfLines={1}>
+        {session?.account.email}
+      </Text>
 
       {error ? (
         <SurfaceCard style={{ backgroundColor: palette.statusCriticalBg, borderColor: palette.statusCritical }}>
@@ -89,39 +134,98 @@ export default function DriverProfileScreen() {
       ) : null}
 
       <SurfaceCard style={styles.card}>
-        <TextField label="Full Name" value={name} onChangeText={setName} />
+        <TextField label="Name" value={name} onChangeText={setName} />
         <TextField
-          label="Assigned Vehicle ID"
-          value={vehicleId}
-          onChangeText={setVehicleId}
-          autoCapitalize="characters"
-        />
-        <TextField
-          label="Phone Number"
+          label="Phone"
           value={phone}
           onChangeText={setPhone}
           keyboardType="phone-pad"
           placeholder="+1-555-0100"
         />
-        <ActionButton label="Save Profile" loading={saving} onPress={() => void handleSaveProfile()} />
+        {isPersonal ? (
+          <TextField
+            label="Vehicle"
+            value={vehicleId}
+            onChangeText={setVehicleId}
+            autoCapitalize="characters"
+          />
+        ) : (
+          <View style={styles.readOnly}>
+            <Text style={[styles.readLabel, { color: palette.textSecondary }]}>Assigned vehicle</Text>
+            <Text style={[styles.readValue, { color: palette.textPrimary }]} numberOfLines={1}>
+              {session?.account.vehicleId || 'Unassigned'}
+            </Text>
+          </View>
+        )}
+        <ActionButton label="Save" loading={saving} onPress={() => void handleSaveProfile()} />
       </SurfaceCard>
 
       <SurfaceCard style={styles.card}>
-        <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Change Password</Text>
+        <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Change email</Text>
+        {emailStep === 'idle' ? (
+          <>
+            <TextField
+              label="New email"
+              value={newEmail}
+              onChangeText={setNewEmail}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              placeholder="new@email.com"
+            />
+            <ActionButton
+              label="Send code"
+              variant="secondary"
+              loading={saving}
+              onPress={() => void handleRequestEmailChange()}
+            />
+          </>
+        ) : (
+          <>
+            <Text style={[styles.msg, { color: palette.textSecondary }]} numberOfLines={1}>
+              Code sent to {newEmail}
+            </Text>
+            <TextField
+              label="6-digit code"
+              value={emailCode}
+              onChangeText={setEmailCode}
+              keyboardType="number-pad"
+              placeholder="000000"
+              maxLength={6}
+            />
+            <ActionButton
+              label="Confirm email"
+              loading={saving}
+              onPress={() => void handleConfirmEmailChange()}
+            />
+            <ActionButton
+              label="Cancel"
+              variant="ghost"
+              onPress={() => {
+                setEmailStep('idle');
+                setEmailCode('');
+              }}
+            />
+          </>
+        )}
+      </SurfaceCard>
+
+      <SurfaceCard style={styles.card}>
+        <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Password</Text>
         <TextField
-          label="Current Password"
+          label="Current"
           value={currentPassword}
           onChangeText={setCurrentPassword}
           secureTextEntry
         />
         <TextField
-          label="New Password (8+ characters)"
+          label="New"
           value={newPassword}
           onChangeText={setNewPassword}
           secureTextEntry
+          placeholder="8+ characters"
         />
         <ActionButton
-          label="Update Password"
+          label="Update password"
           variant="secondary"
           loading={saving}
           onPress={() => void handleChangePassword()}
@@ -139,6 +243,10 @@ const styles = StyleSheet.create({
     fontSize: Typography.titleLg,
     fontWeight: '700',
   },
+  caption: {
+    fontSize: Typography.bodySm,
+    marginBottom: Spacing.xs,
+  },
   sectionTitle: {
     fontSize: Typography.subtitle,
     fontWeight: '700',
@@ -148,6 +256,16 @@ const styles = StyleSheet.create({
   },
   msg: {
     fontSize: Typography.bodySm,
+  },
+  readOnly: {
+    gap: 4,
+  },
+  readLabel: {
+    fontSize: Typography.caption,
+    fontWeight: '600',
+  },
+  readValue: {
+    fontSize: Typography.body,
     fontWeight: '600',
   },
 });

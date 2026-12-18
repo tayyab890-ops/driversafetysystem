@@ -12,7 +12,7 @@ import { TextField } from '../../../components/ui/TextField';
 import type { AdminDashboardData } from '../../../domain/types';
 import { useAppModules } from '../../../modules/appContainer';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../../theme/tokens';
+import { Spacing, Type, Typography } from '../../../theme/tokens';
 
 export default function AdminOverviewScreen() {
   const router = useRouter();
@@ -138,7 +138,7 @@ export default function AdminOverviewScreen() {
             Priority Safety Alerts
           </Text>
           <Pressable onPress={() => router.push('/(admin)/(tabs)/alerts')}>
-            <Text style={[styles.linkText, { color: palette.accentPrimary }]}>Triage Queue</Text>
+            <Text style={[styles.linkText, { color: palette.textPrimary }]}>Triage Queue</Text>
           </Pressable>
         </View>
 
@@ -200,8 +200,7 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   sub: {
     fontSize: Typography.bodySm,

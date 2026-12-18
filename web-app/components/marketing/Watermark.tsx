@@ -23,7 +23,7 @@ export function Watermark({
     crop === 'left'
       ? 'translate-x-[-18%]'
       : crop === 'bottom'
-        ? 'translate-y-[22%]'
+        ? 'translate-y-[8%]'
         : 'translate-x-[18%]';
 
   return (

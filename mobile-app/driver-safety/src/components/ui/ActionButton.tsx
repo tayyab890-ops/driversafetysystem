@@ -8,7 +8,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Radii, Spacing, TouchTargets, Typography } from '../../theme/tokens';
+import { Fonts, Radii, Spacing, TouchTargets, Typography } from '../../theme/tokens';
 
 export type ActionVariant = 'primary' | 'secondary' | 'danger' | 'safe' | 'ghost';
 
@@ -46,7 +46,7 @@ export function ActionButton({
       case 'secondary':
         return { bg: palette.bgElevated, fg: palette.textPrimary, border: palette.borderHairline };
       case 'ghost':
-        return { bg: 'transparent', fg: palette.accentPrimary, border: 'transparent' };
+        return { bg: 'transparent', fg: palette.textPrimary, border: 'transparent' };
     }
   })();
 
@@ -97,7 +97,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   label: {
-    fontWeight: '600',
+    fontFamily: Fonts.bodySemiBold,
     textAlign: 'center',
   },
 });

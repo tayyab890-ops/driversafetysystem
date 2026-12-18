@@ -61,7 +61,7 @@ export function SafetyScoreRing({ score, size = 148, subtitle = 'Safety Score' }
       </Svg>
       <View style={styles.center}>
         <Text
-          style={[styles.score, { color }]}
+          style={[styles.score, { color: color === palette.accentPrimary ? palette.textPrimary : color }]}
           maxFontSizeMultiplier={1.4}
         >
           {hasScore ? clamped : '—'}

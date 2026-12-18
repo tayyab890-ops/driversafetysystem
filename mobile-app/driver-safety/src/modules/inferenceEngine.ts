@@ -1,10 +1,13 @@
 import {
   DEFAULT_DRIVER_PREFERENCES,
   DEFAULT_FLEET_POLICY_BOUNDS,
+  RECOMMENDED_AI_ENGINE,
   clampThresholdsToPolicy,
   safetyStateFromScore,
 } from '../domain/defaults';
 import type {
+  AiEngineConfig,
+  AiEngineModules,
   AlertCategory,
   AlertSeverity,
   CalibrationBaseline,
@@ -40,9 +43,11 @@ export interface InferenceEngineCallbacks {
   onAlertCleared?: (category: AlertCategory) => void;
 }
 
-const CALIBRATION_DURATION_MS = 1500;
-const CALIBRATION_MIN_SAMPLES = 3;
-const YAWN_DURATION_MS = 900;
+const YAWN_MAR_FALLBACK = RECOMMENDED_AI_ENGINE.thresholds.marYawnThreshold;
+
+const CALIBRATION_DURATION_MS = 1800;
+const CALIBRATION_MIN_SAMPLES = 4;
+const YAWN_DURATION_MS = 1200;
 const DEFAULT_TARGET_FPS = 15;
 const THROTTLED_TARGET_FPS = 8;
 
@@ -54,8 +59,12 @@ function median(values: number[]): number {
 
 export class InferenceEngine {
   private callbacks: InferenceEngineCallbacks = {};
+  private driverPreferences: DriverPreferences = { ...DEFAULT_DRIVER_PREFERENCES };
   private thresholds: DetectionThresholds = { ...DEFAULT_DRIVER_PREFERENCES.thresholds };
   private bounds: FleetPolicyBounds = { ...DEFAULT_FLEET_POLICY_BOUNDS };
+  private platformConfig: AiEngineConfig | null = null;
+  private modules: AiEngineModules = { ...RECOMMENDED_AI_ENGINE.modules };
+  private marYawnThreshold = YAWN_MAR_FALLBACK;
   private baseline: CalibrationBaseline | null = null;
   private snapshot: InferenceSnapshot;
   private thermalUnsub: (() => void) | null = null;
@@ -80,6 +89,10 @@ export class InferenceEngine {
   private absentFired = false;
 
   private yawnStartMs: number | null = null;
+
+  /** Server YOLO detectors (phone / weapon) — audio/UI only; DB write already done on FastAPI. */
+  private phoneRemoteActive = false;
+  private weaponRemoteActive = false;
 
   private readonly source: InferenceSource;
   private readonly platform: DevicePlatform;
@@ -126,6 +139,10 @@ export class InferenceEngine {
     return { ...this.thresholds };
   }
 
+  getLiveEngineConfig(): AiEngineConfig | null {
+    return this.platformConfig;
+  }
+
   subscribe(callbacks: InferenceEngineCallbacks): () => void {
     this.callbacks = callbacks;
     return () => {
@@ -138,12 +155,15 @@ export class InferenceEngine {
     preferences: DriverPreferences = DEFAULT_DRIVER_PREFERENCES,
     callbacks?: InferenceEngineCallbacks,
     options?: InferenceStartOptions,
+    platformConfig?: AiEngineConfig | null,
   ): Promise<void> {
     if (callbacks) {
       this.callbacks = callbacks;
     }
     this.bounds = bounds;
+    this.driverPreferences = preferences;
     this.thresholds = clampThresholdsToPolicy(preferences.thresholds, bounds);
+    this.applyPlatformConfig(platformConfig ?? null);
     this.lastStartOptions = options;
     this.startedAtMs = Date.now();
     this.resetTimers();
@@ -190,6 +210,8 @@ export class InferenceEngine {
         onObservation: (obs) => this.ingestFrame(obs),
         onError: (msg) => this.handleSourceError(msg),
         onStatusChange: (state, detail) => this.handleConnectionStatus(state, detail),
+        onRemoteAlert: (ev) => this.handleRemoteAlert(ev),
+        onRemoteAlertCleared: (category) => this.handleRemoteAlertCleared(category),
       },
       options,
     );
@@ -197,7 +219,37 @@ export class InferenceEngine {
   }
 
   updatePreferences(preferences: DriverPreferences): void {
+    this.driverPreferences = preferences;
+    if (this.platformConfig?.source === 'platform') return;
     this.thresholds = clampThresholdsToPolicy(preferences.thresholds, this.bounds);
+  }
+
+  /**
+   * Platform config wins over driver sensitivity presets.
+   * Pass null when the backend cannot be read; presets stay as the offline fallback.
+   */
+  applyPlatformConfig(config: AiEngineConfig | null): void {
+    if (!config || config.source !== 'platform') {
+      this.platformConfig = null;
+      this.modules = { ...RECOMMENDED_AI_ENGINE.modules };
+      this.marYawnThreshold = YAWN_MAR_FALLBACK;
+      this.thresholds = clampThresholdsToPolicy(this.driverPreferences.thresholds, this.bounds);
+      return;
+    }
+
+    this.platformConfig = config;
+    this.modules = { ...config.modules };
+    this.marYawnThreshold = config.thresholds.marYawnThreshold;
+    this.thresholds = {
+      ...this.thresholds,
+      earThreshold: config.thresholds.earDrowsinessThreshold,
+      yawDegrees: config.thresholds.headYawOffroadThreshold,
+      pitchDownDegrees: config.thresholds.headPitchDownwardThreshold,
+    };
+    if (!this.modules.drowsinessEnabled) this.clearDrowsinessTimer();
+    if (!this.modules.distractionEnabled) this.clearDistractionTimer();
+    if (!this.modules.phoneDetectionEnabled) this.handleRemoteAlertCleared('phone');
+    if (!this.modules.weaponDetectionEnabled) this.handleRemoteAlertCleared('weapon');
   }
 
   recalibrate(): void {
@@ -407,12 +459,14 @@ export class InferenceEngine {
     }
 
     // 3. Drowsiness & Microsleep (elapsed milliseconds)
+    const drowsinessOn = this.modules.drowsinessEnabled;
+    const distractionOn = this.modules.distractionEnabled;
     const earThreshold = this.thresholds.earThreshold;
     let eyeStatus: EyeStatus = 'open';
-    if (obs.ear < earThreshold - 0.03) eyeStatus = 'closed';
-    else if (obs.ear < earThreshold) eyeStatus = 'sluggish';
+    if (drowsinessOn && obs.ear < earThreshold - 0.03) eyeStatus = 'closed';
+    else if (drowsinessOn && obs.ear < earThreshold) eyeStatus = 'sluggish';
 
-    if (obs.ear < earThreshold) {
+    if (drowsinessOn && obs.ear < earThreshold) {
       if (this.drowsyStartMs === null) this.drowsyStartMs = nowMs;
       const drowsyElapsed = nowMs - this.drowsyStartMs;
 
@@ -446,7 +500,7 @@ export class InferenceEngine {
 
     // 4. Yawning check
     let yawnDetected = false;
-    if (obs.ear >= earThreshold && obs.mar > 0.55) {
+    if (drowsinessOn && obs.ear >= earThreshold && obs.mar > this.marYawnThreshold) {
       if (this.yawnStartMs === null) this.yawnStartMs = nowMs;
       if (nowMs - this.yawnStartMs >= YAWN_DURATION_MS) yawnDetected = true;
     } else {
@@ -456,8 +510,8 @@ export class InferenceEngine {
     // 5. Distraction / Head Pose (relative to calibrated neutral posture)
     const yawDev = obs.yaw - this.baseline.neutralYaw;
     const pitchDev = obs.pitch - this.baseline.neutralPitch;
-    const isLookingDown = pitchDev < this.thresholds.pitchDownDegrees;
-    const isTurnedAside = Math.abs(yawDev) > this.thresholds.yawDegrees;
+    const isLookingDown = distractionOn && pitchDev < this.thresholds.pitchDownDegrees;
+    const isTurnedAside = distractionOn && Math.abs(yawDev) > this.thresholds.yawDegrees;
 
     let headPose: HeadPoseLabel = 'forward';
     if (yawDev > 16) headPose = 'right';
@@ -488,9 +542,9 @@ export class InferenceEngine {
 
     // 6. Composite Safety Score
     let score = 100;
-    if (obs.ear < earThreshold) {
+    if (drowsinessOn && obs.ear < earThreshold) {
       score -= Math.min(48, (earThreshold - obs.ear) * 380);
-    } else if (obs.ear < earThreshold + 0.04) {
+    } else if (drowsinessOn && obs.ear < earThreshold + 0.04) {
       score -= 8;
     }
     if (this.microsleepFired) score = Math.min(score, 44);
@@ -694,6 +748,57 @@ export class InferenceEngine {
     this.absentStartMs = null;
     this.absentFired = false;
     this.yawnStartMs = null;
+    if (this.phoneRemoteActive) this.callbacks.onAlertCleared?.('phone');
+    if (this.weaponRemoteActive) this.callbacks.onAlertCleared?.('weapon');
+    this.phoneRemoteActive = false;
+    this.weaponRemoteActive = false;
+  }
+
+  private handleRemoteAlert(ev: {
+    category: AlertCategory;
+    severity: AlertSeverity;
+    title: string;
+    description: string;
+    confidence: number;
+    metadata?: SafetyAlertMetadata;
+  }): void {
+    if (ev.category === 'phone') {
+      if (!this.modules.phoneDetectionEnabled) return;
+      if (this.phoneRemoteActive) return;
+      this.phoneRemoteActive = true;
+    } else if (ev.category === 'weapon') {
+      if (!this.modules.weaponDetectionEnabled) return;
+      if (this.weaponRemoteActive) return;
+      this.weaponRemoteActive = true;
+    } else {
+      return;
+    }
+
+    this.emitAlert({
+      category: ev.category,
+      severity: ev.severity,
+      title: ev.title,
+      description: ev.description,
+      confidence: ev.confidence,
+      metadata: {
+        ...ev.metadata,
+        requiresVerification: ev.category === 'weapon' ? true : ev.metadata?.requiresVerification,
+      },
+    });
+  }
+
+  private handleRemoteAlertCleared(category: AlertCategory): void {
+    if (category === 'phone') {
+      if (!this.phoneRemoteActive) return;
+      this.phoneRemoteActive = false;
+      this.callbacks.onAlertCleared?.('phone');
+      return;
+    }
+    if (category === 'weapon') {
+      if (!this.weaponRemoteActive) return;
+      this.weaponRemoteActive = false;
+      this.callbacks.onAlertCleared?.('weapon');
+    }
   }
 
   private emitSnapshot(): void {

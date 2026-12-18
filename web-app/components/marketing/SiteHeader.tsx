@@ -19,6 +19,12 @@ export function SiteHeader() {
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
+  // White logo/nav only over the dark landing hero. Inner pages are light from the top.
+  const isHome = pathname === '/';
+  const onDarkHero = isHome && !scrolled;
+  // Drawer sits on white — always use dark link chrome while open.
+  const lightChrome = !onDarkHero || open;
+
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
     onScroll();
@@ -26,33 +32,40 @@ export function SiteHeader() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
   const linkClass = (href: string) => {
     const active = href.startsWith('/#')
       ? pathname === '/'
       : pathname === href || pathname.startsWith(`${href}/`);
+    if (lightChrome) {
+      return `text-sm font-semibold tracking-tight transition-colors ${
+        active ? 'text-black' : 'text-black/55 hover:text-black'
+      }`;
+    }
     return `text-sm font-semibold tracking-tight transition-colors ${
-      active ? 'text-black' : 'text-black/55 hover:text-black'
+      active ? 'text-white' : 'text-white/55 hover:text-white'
     }`;
   };
 
   return (
     <header
-      className={`sticky top-0 z-50 border-b transition-[height,background-color,border-color] duration-300 ${
-        scrolled
-          ? 'border-black/10 bg-white/95 backdrop-blur-md'
-          : 'border-transparent bg-white'
+      className={`fixed w-full top-0 z-50 border-b transition-[height,background-color,border-color] duration-300 backdrop-blur-md ${
+        lightChrome ? 'border-black/10 bg-white/80' : 'border-transparent bg-transparent'
       }`}
     >
       <div
         className={`max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-4 transition-[height] duration-300 ${
-          scrolled ? 'h-14' : 'h-[4.5rem]'
+          lightChrome ? 'h-14' : 'h-[4.5rem]'
         }`}
       >
         <Link href="/" className="shrink-0" onClick={() => setOpen(false)} aria-label="DriveGuard AI home">
-          {scrolled ? (
-            <Logo variant="icon" color="black" size="md" priority />
-          ) : (
+          {lightChrome ? (
             <Logo variant="horizontal" color="black" size="md" priority />
+          ) : (
+            <Logo variant="horizontal" color="white" size="lg" priority />
           )}
         </Link>
 
@@ -74,7 +87,7 @@ export function SiteHeader() {
           <button
             type="button"
             aria-label={open ? 'Close menu' : 'Open menu'}
-            className="p-2.5 border-2 border-black text-black"
+            className={`p-2.5 border-2 ${lightChrome ? 'border-black text-black' : 'border-white text-white'}`}
             onClick={() => setOpen((v) => !v)}
           >
             {open ? <X size={18} /> : <Menu size={18} />}

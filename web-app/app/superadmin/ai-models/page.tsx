@@ -533,8 +533,9 @@ export default function SuperadminAiModelsPage() {
             <div className="sa-card">
               <h3>Weapon model (Order 2)</h3>
               <p className="sa-muted" style={{ marginBottom: 10 }}>
-                Dedicated checkpoint — not COCO yolov8n. Alerts always set{' '}
-                <code>requiresVerification: true</code>.
+                Dedicated checkpoint — not COCO yolov8n. Defaults: confidence ≥ 0.60, ~8 frames / 0.9s.
+                Alerts always set <code>requiresVerification: true</code>. Mobile Drive Mode hears these
+                from the server stream (Live Test uses the same weights).
               </p>
               <div className="sa-switch-row">
                 <div>

@@ -15,7 +15,6 @@ import { HoldToConfirmButton } from '../../../components/ui/HoldToConfirmButton'
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
-import { TextField } from '../../../components/ui/TextField';
 import {
   DEFAULT_DRIVER_PREFERENCES,
   DEFAULT_FLEET_POLICY_BOUNDS,
@@ -28,7 +27,7 @@ import type {
 import { useAppModules } from '../../../modules/appContainer';
 import type { PermissionStatus } from '../../../seams/devicePlatform';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
-import { Radii, Spacing, TouchTargets, Typography } from '../../../theme/tokens';
+import { Radii, Spacing, TouchTargets, Type, Typography } from '../../../theme/tokens';
 
 function formatDuration(sec: number): string {
   const h = Math.floor(sec / 3600);
@@ -56,7 +55,7 @@ export default function DriveModeScreen() {
   const [phase, setPhase] = useState<'pretrip' | 'driving' | 'summary'>('pretrip');
   const [cameraPerm, setCameraPerm] = useState<PermissionStatus>('undetermined');
   const [prefs, setPrefs] = useState<DriverPreferences>(DEFAULT_DRIVER_PREFERENCES);
-  const [vehicleInput, setVehicleInput] = useState(session?.account.vehicleId ?? 'Primary Vehicle');
+  const assignedVehicle = session?.account.vehicleId?.trim() || 'Unassigned';
   const [optInMileage, setOptInMileage] = useState(false);
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
   const [completedTrip, setCompletedTrip] = useState<Trip | null>(null);
@@ -88,6 +87,28 @@ export default function DriveModeScreen() {
     activeTripRef.current = activeTrip;
     snapshotRef.current = snapshot;
   }, [activeTrip, snapshot]);
+
+  useEffect(() => {
+    if (phase !== 'driving') return;
+    let cancelled = false;
+    const pull = async () => {
+      try {
+        const online = await platform.isOnline();
+        if (!online || cancelled) return;
+        const cfg = await auth.authenticatedCall((tok) => transport.getAiEngineConfig(tok));
+        if (!cancelled && cfg) inference.applyPlatformConfig(cfg);
+      } catch {
+        // Keep the last platform snapshot. A failed poll must not fall back mid-trip.
+      }
+    };
+    const timer = setInterval(() => {
+      void pull();
+    }, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [phase, platform, auth, transport, inference]);
 
   // Real network reachability subscription + initial permissions & preferences
   useEffect(() => {
@@ -139,7 +160,7 @@ export default function DriveModeScreen() {
     const unsubAppState = platform.subscribeAppState((next) => {
       if (next !== 'active' && activeTripRef.current && !snapshotRef.current.isPaused) {
         inference.pause();
-        void audio.stopAll();
+        void audio.endSession();
         void syncQueue.pauseTrip(activeTripRef.current.clientUuid);
         void platform.sendLocalNotification(
           'DriveGuard Paused',
@@ -153,7 +174,7 @@ export default function DriveModeScreen() {
       unsubAppState();
       setDriveOledActive(false);
       void platform.setWakeLock(false);
-      void audio.stopAll();
+      void audio.endSession();
     };
   }, [phase, setDriveOledActive, platform, inference, audio, syncQueue]);
 
@@ -295,13 +316,18 @@ export default function DriveModeScreen() {
             .authenticatedCall((tok) => transport.getFleetPolicyBounds(tok))
             .catch(() => DEFAULT_FLEET_POLICY_BOUNDS)
         : DEFAULT_FLEET_POLICY_BOUNDS;
+      const engineConfig = online
+        ? await auth
+            .authenticatedCall((tok) => transport.getAiEngineConfig(tok))
+            .catch(() => null)
+        : null;
 
       // Coordinate ONE canonical session ID when online so WS monitor & SyncQueue don't duplicate trips
       let remoteSessionId: string | undefined;
       if (online && transport.startRemoteSession) {
         try {
           const started = await auth.authenticatedCall((tok) =>
-            transport.startRemoteSession!(tok, vehicleInput.trim() || session?.account.vehicleId),
+            transport.startRemoteSession!(tok, assignedVehicle === 'Unassigned' ? undefined : assignedVehicle),
           );
           remoteSessionId = started.sessionId;
         } catch (err) {
@@ -316,7 +342,7 @@ export default function DriveModeScreen() {
       remoteSessionIdRef.current = remoteSessionId;
 
       const trip = await syncQueue.startTrip({
-        vehicle: vehicleInput,
+        vehicle: assignedVehicle === 'Unassigned' ? 'Primary Vehicle' : assignedVehicle,
         remoteId: remoteSessionId,
       });
       setActiveTrip(trip);
@@ -324,12 +350,28 @@ export default function DriveModeScreen() {
       setAudioOnlyDim(false);
       setShowParkedTelemetry(false);
       consecutiveCaptureErrorsRef.current = 0;
+      lastTelemetrySaveRef.current = 0;
+      audio.beginSession();
 
       await inference.start(
         bounds,
         { ...prefs, optInMileage },
         {
-          onSnapshot: setSnapshot,
+          onSnapshot: (snap) => {
+            setSnapshot(snap);
+            if (
+              activeTripRef.current &&
+              snap.safetyScore != null &&
+              Date.now() - lastTelemetrySaveRef.current > 4000
+            ) {
+              lastTelemetrySaveRef.current = Date.now();
+              void syncQueue.updateTripScore(
+                activeTripRef.current.clientUuid,
+                snap.safetyScore,
+                snap.safetyState,
+              );
+            }
+          },
           onAlert: (ev) => {
             void audio.trigger({ category: ev.category, severity: ev.severity });
             if (activeTripRef.current) {
@@ -350,6 +392,7 @@ export default function DriveModeScreen() {
           },
         },
         { sessionId: remoteSessionId },
+        engineConfig,
       );
 
       if (!online && inference.getSnapshot().mode === 'server') {
@@ -378,7 +421,10 @@ export default function DriveModeScreen() {
       }
       if (!remoteSessionIdRef.current && transport.startRemoteSession) {
         const started = await auth.authenticatedCall((tok) =>
-          transport.startRemoteSession!(tok, vehicleInput.trim() || session?.account.vehicleId),
+          transport.startRemoteSession!(
+            tok,
+            assignedVehicle === 'Unassigned' ? undefined : assignedVehicle,
+          ),
         );
         remoteSessionIdRef.current = started.sessionId;
       }
@@ -399,11 +445,12 @@ export default function DriveModeScreen() {
     setPausingDrive(true);
     try {
       if (snapshot.isPaused) {
+        audio.beginSession();
         inference.resume();
         await syncQueue.resumeTrip(activeTrip.clientUuid);
       } else {
         inference.pause();
-        await audio.stopAll();
+        await audio.endSession();
         await syncQueue.pauseTrip(activeTrip.clientUuid);
       }
     } catch (err) {
@@ -417,9 +464,10 @@ export default function DriveModeScreen() {
     setActionError('');
     setEndingDrive(true);
     try {
-      await audio.stopAll();
+      await audio.endSession();
       const snapScore = snapshotRef.current.safetyScore;
       await inference.stop();
+      await audio.endSession();
       if (remoteSessionIdRef.current && (await platform.isOnline())) {
         await auth
           .authenticatedCall((tok) => transport.stopTrip(tok, remoteSessionIdRef.current!))
@@ -438,6 +486,7 @@ export default function DriveModeScreen() {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error ending trip. Try again.');
     } finally {
+      void audio.endSession();
       setEndingDrive(false);
     }
   }, [audio, auth, inference, platform, syncQueue, transport]);
@@ -491,12 +540,18 @@ export default function DriveModeScreen() {
         </SurfaceCard>
 
         <SurfaceCard style={styles.setupCard}>
-          <TextField
-            label="Vehicle Identifier"
-            value={vehicleInput}
-            onChangeText={setVehicleInput}
-            placeholder="e.g. TRK-402"
-          />
+          <View style={styles.switchRow}>
+            <View style={styles.switchText}>
+              <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>Vehicle</Text>
+              <Text style={[styles.rowSub, { color: palette.textSecondary }]} numberOfLines={1}>
+                Read-only assignment
+              </Text>
+            </View>
+            <StatusBadge
+              label={assignedVehicle}
+              tone={assignedVehicle === 'Unassigned' ? 'caution' : 'neutral'}
+            />
+          </View>
 
           <Pressable
             accessibilityRole="switch"
@@ -506,10 +561,10 @@ export default function DriveModeScreen() {
           >
             <View style={styles.switchText}>
               <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>
-                GPS Mileage Tracking (Optional)
+                GPS Mileage
               </Text>
               <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
-                Measures Trip distance while Drive Mode is open.
+                Optional trip distance
               </Text>
             </View>
             <StatusBadge
@@ -549,7 +604,7 @@ export default function DriveModeScreen() {
         </View>
 
         <SurfaceCard style={styles.summaryCard}>
-          <Text style={[styles.summaryScore, { color: palette.accentPrimary }]}>
+          <Text style={[styles.summaryScore, { color: palette.textPrimary }]}>
             {completedTrip ? `${completedTrip.safetyScore} / 100` : '—'}
           </Text>
           <Text style={[styles.rowSub, { color: palette.textSecondary }]}>
@@ -756,11 +811,10 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   subtitle: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
   previewCard: {
@@ -871,17 +925,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   haloScore: {
-    fontSize: Typography.driveHero,
-    fontWeight: '700',
+    ...Type.driveHero,
     fontVariant: ['tabular-nums'],
   },
   haloHeadline: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
     textAlign: 'center',
   },
   haloDetail: {
-    fontSize: Typography.body,
+    ...Type.body,
     textAlign: 'center',
   },
   pipBox: {

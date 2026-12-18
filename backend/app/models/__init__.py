@@ -19,6 +19,7 @@ from backend.app.models.superadmin import (
     PlatformSettings,
     AuditLog,
 )
+from backend.app.models.vehicle import Vehicle
 
 __all__ = [
     "Organization",
@@ -37,4 +38,5 @@ __all__ = [
     "SuperAdminRefreshToken",
     "PlatformSettings",
     "AuditLog",
+    "Vehicle",
 ]

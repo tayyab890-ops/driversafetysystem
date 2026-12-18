@@ -21,6 +21,7 @@ from backend.app.models.organization import (
 )
 from backend.app.models.session import DrivingSession
 from backend.app.models.user import User
+from backend.app.models.vehicle import Vehicle
 from backend.app.services.email import send_driver_credentials_email
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -37,9 +38,59 @@ class AdminCreateDriverRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     email: EmailStr
     password: Optional[str] = Field(default=None, max_length=128)
-    vehicle: Optional[str] = None
+    vehicle: Optional[str] = None  # vehicle id or label
     phone: Optional[str] = None
     send_email: bool = True
+
+
+class VehicleCreateRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=120)
+    plate: Optional[str] = Field(default=None, max_length=40)
+    make_model: Optional[str] = Field(default=None, max_length=120)
+
+
+class VehicleUpdateRequest(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    plate: Optional[str] = Field(default=None, max_length=40)
+    make_model: Optional[str] = Field(default=None, max_length=120)
+    is_active: Optional[bool] = None
+
+
+class AssignVehicleRequest(BaseModel):
+    vehicle_id: Optional[str] = None  # null = unassign
+
+
+def _serialize_vehicle(v: Vehicle, assigned_driver_id: Optional[str] = None) -> dict:
+    return {
+        "id": v.id,
+        "organizationId": v.organization_id,
+        "label": v.label,
+        "plate": v.plate,
+        "makeModel": v.make_model,
+        "isActive": bool(v.is_active),
+        "assignedDriverId": assigned_driver_id,
+        "createdAt": v.created_at.isoformat() if v.created_at else None,
+    }
+
+
+def _vehicle_assignee(db: Session, vehicle_id: str, org_id: str) -> Optional[str]:
+    driver = (
+        db.query(User)
+        .filter(
+            User.organization_id == org_id,
+            User.role == "driver",
+            User.vehicle_id == vehicle_id,
+        )
+        .first()
+    )
+    return driver.id if driver else None
+
+
+def _vehicle_display_label(db: Session, vehicle_id: Optional[str]) -> str:
+    if not vehicle_id:
+        return "Unassigned"
+    veh = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    return veh.label if veh else vehicle_id
 
 
 def _scope_users(query, admin: User):
@@ -303,7 +354,8 @@ def list_drivers(
             "name": d.name,
             "email": d.email,
             "phone": d.phone,
-            "vehicle": d.vehicle_id or "Unassigned",
+            "vehicle": _vehicle_display_label(db, d.vehicle_id),
+            "vehicleId": d.vehicle_id,
             "avatar": d.avatar,
             "status": "active" if active else "inactive" if not d.is_active else "offline",
             "isActive": d.is_active,
@@ -397,6 +449,7 @@ def create_driver_admin(
         is_active=True,
         must_change_password=True,
         is_org_owner=False,
+        email_verified=True,  # enrolled by fleet manager; credentials emailed separately
     )
     db.add(new_driver)
     db.flush()
@@ -427,14 +480,15 @@ def create_driver_admin(
             driver_name=new_driver.name,
             organization_name=org_name,
             temp_password=temp_password,
-            vehicle=new_driver.vehicle_id or "Unassigned",
+            vehicle=_vehicle_display_label(db, new_driver.vehicle_id),
         )
 
     driver_dict = {
         "id": new_driver.id,
         "name": new_driver.name,
         "email": new_driver.email,
-        "vehicle": new_driver.vehicle_id or "Unassigned",
+        "vehicle": _vehicle_display_label(db, new_driver.vehicle_id),
+        "vehicleId": new_driver.vehicle_id,
         "phone": new_driver.phone,
         "status": "offline",
         "isActive": True,
@@ -515,7 +569,8 @@ def get_driver_detail(
         "name": driver.name,
         "email": driver.email,
         "phone": driver.phone,
-        "vehicle": driver.vehicle_id or "Unassigned",
+        "vehicle": _vehicle_display_label(db, driver.vehicle_id),
+        "vehicleId": driver.vehicle_id,
         "avatar": driver.avatar,
         "isActive": driver.is_active,
         "safetyScore": avg_score,
@@ -740,4 +795,151 @@ def get_fleet_analytics(
         "totalSessions": len(all_sessions),
         "totalTrips": len(all_sessions),
         "csvRows": csv_rows,
+    }
+
+
+# ── Vehicles CRUD ────────────────────────────────────────────────────────────
+
+
+@router.get("/vehicles")
+def list_vehicles(
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    active_only: bool = Query(default=True),
+):
+    if not user.organization_id:
+        raise HTTPException(status_code=400, detail="No organization.")
+    q = db.query(Vehicle).filter(Vehicle.organization_id == user.organization_id)
+    if active_only:
+        q = q.filter(Vehicle.is_active == True)  # noqa: E712
+    rows = q.order_by(Vehicle.label.asc()).all()
+    return {
+        "items": [
+            _serialize_vehicle(v, _vehicle_assignee(db, v.id, user.organization_id))
+            for v in rows
+        ]
+    }
+
+
+@router.post("/vehicles", status_code=201)
+def create_vehicle(
+    payload: VehicleCreateRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if not user.organization_id:
+        raise HTTPException(status_code=400, detail="No organization.")
+    org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+    if not org or org.org_type == "personal":
+        raise HTTPException(status_code=403, detail="Vehicles are managed on fleet organizations.")
+
+    veh = Vehicle(
+        organization_id=user.organization_id,
+        label=payload.label.strip(),
+        plate=(payload.plate or "").strip()[:40] or None,
+        make_model=(payload.make_model or "").strip()[:120] or None,
+        is_active=True,
+    )
+    db.add(veh)
+    db.commit()
+    db.refresh(veh)
+    return _serialize_vehicle(veh)
+
+
+@router.patch("/vehicles/{vehicle_id}")
+def update_vehicle(
+    vehicle_id: str,
+    payload: VehicleUpdateRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    veh = (
+        db.query(Vehicle)
+        .filter(Vehicle.id == vehicle_id, Vehicle.organization_id == user.organization_id)
+        .first()
+    )
+    if not veh:
+        raise HTTPException(status_code=404, detail="Vehicle not found.")
+    if payload.label is not None:
+        veh.label = payload.label.strip()
+    if payload.plate is not None:
+        veh.plate = payload.plate.strip()[:40] or None
+    if payload.make_model is not None:
+        veh.make_model = payload.make_model.strip()[:120] or None
+    if payload.is_active is not None:
+        veh.is_active = payload.is_active
+        if not payload.is_active:
+            # Unassign drivers pointing at this vehicle id
+            db.query(User).filter(
+                User.organization_id == user.organization_id,
+                User.vehicle_id == vehicle_id,
+            ).update({"vehicle_id": None})
+    db.commit()
+    db.refresh(veh)
+    return _serialize_vehicle(veh, _vehicle_assignee(db, veh.id, user.organization_id))
+
+
+@router.delete("/vehicles/{vehicle_id}")
+def delete_vehicle(
+    vehicle_id: str,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    veh = (
+        db.query(Vehicle)
+        .filter(Vehicle.id == vehicle_id, Vehicle.organization_id == user.organization_id)
+        .first()
+    )
+    if not veh:
+        raise HTTPException(status_code=404, detail="Vehicle not found.")
+    db.query(User).filter(
+        User.organization_id == user.organization_id,
+        User.vehicle_id == vehicle_id,
+    ).update({"vehicle_id": None})
+    db.delete(veh)
+    db.commit()
+    return {"deleted": True, "id": vehicle_id}
+
+
+@router.post("/drivers/{driver_id}/assign-vehicle")
+def assign_vehicle_to_driver(
+    driver_id: str,
+    payload: AssignVehicleRequest,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    driver = (
+        _scope_users(db.query(User).filter(User.id == driver_id, User.role == "driver"), user)
+        .first()
+    )
+    if not driver:
+        raise HTTPException(status_code=404, detail="Driver not found.")
+
+    vehicle_id = (payload.vehicle_id or "").strip() or None
+    if vehicle_id:
+        veh = (
+            db.query(Vehicle)
+            .filter(
+                Vehicle.id == vehicle_id,
+                Vehicle.organization_id == user.organization_id,
+                Vehicle.is_active == True,  # noqa: E712
+            )
+            .first()
+        )
+        if not veh:
+            raise HTTPException(status_code=404, detail="Vehicle not found or inactive.")
+        # One driver per vehicle: clear previous assignee
+        db.query(User).filter(
+            User.organization_id == user.organization_id,
+            User.vehicle_id == vehicle_id,
+            User.id != driver.id,
+        ).update({"vehicle_id": None})
+        driver.vehicle_id = vehicle_id
+    else:
+        driver.vehicle_id = None
+    db.commit()
+    return {
+        "id": driver.id,
+        "vehicleId": driver.vehicle_id,
+        "vehicle": _vehicle_display_label(db, driver.vehicle_id),
     }

@@ -1,4 +1,5 @@
 import type {
+  AiEngineConfig,
   DetectionThresholds,
   DriverPreferences,
   FleetPolicyBounds,
@@ -7,14 +8,14 @@ import type {
 } from './types';
 
 export const DEFAULT_FLEET_POLICY_BOUNDS: FleetPolicyBounds = {
-  minDrowsyMs: 700,
-  maxDrowsyMs: 1800,
-  minMicrosleepMs: 1300,
-  maxMicrosleepMs: 2600,
-  minDistractionMs: 500,
-  maxDistractionMs: 1500,
-  minFaceAbsentMs: 1500,
-  maxFaceAbsentMs: 5000,
+  minDrowsyMs: 1000,
+  maxDrowsyMs: 2200,
+  minMicrosleepMs: 1600,
+  maxMicrosleepMs: 3200,
+  minDistractionMs: 900,
+  maxDistractionMs: 2000,
+  minFaceAbsentMs: 2000,
+  maxFaceAbsentMs: 6000,
   minEarThreshold: 0.15,
   maxEarThreshold: 0.24,
   minYawDegrees: 15,
@@ -25,31 +26,60 @@ export const DEFAULT_FLEET_POLICY_BOUNDS: FleetPolicyBounds = {
 
 export const SENSITIVITY_PRESETS: Record<Exclude<SensitivityPreset, 'custom'>, DetectionThresholds> = {
   strict: {
-    drowsyMs: 850,
-    microsleepMs: 1450,
-    distractionMs: 650,
-    faceAbsentMs: 2000,
+    drowsyMs: 1100,
+    microsleepMs: 1700,
+    distractionMs: 1000,
+    faceAbsentMs: 2200,
     earThreshold: 0.21,
     yawDegrees: 18,
     pitchDownDegrees: -15,
   },
   balanced: {
-    drowsyMs: 1100,
-    microsleepMs: 1800,
-    distractionMs: 800,
-    faceAbsentMs: 2500,
+    drowsyMs: 1400,
+    microsleepMs: 2100,
+    distractionMs: 1300,
+    faceAbsentMs: 3000,
     earThreshold: 0.18,
     yawDegrees: 22,
     pitchDownDegrees: -18,
   },
   relaxed: {
-    drowsyMs: 1450,
-    microsleepMs: 2200,
-    distractionMs: 1100,
-    faceAbsentMs: 3500,
+    drowsyMs: 1800,
+    microsleepMs: 2600,
+    distractionMs: 1600,
+    faceAbsentMs: 4000,
     earThreshold: 0.16,
     yawDegrees: 26,
     pitchDownDegrees: -22,
+  },
+};
+
+/** Matches backend/app/ai/engine_config.py RECOMMENDED_* values. */
+export const RECOMMENDED_AI_ENGINE: AiEngineConfig = {
+  source: 'recommended',
+  updatedAt: null,
+  modules: {
+    drowsinessEnabled: true,
+    distractionEnabled: true,
+    phoneDetectionEnabled: true,
+    weaponDetectionEnabled: true,
+    accidentDetectionEnabled: true,
+  },
+  thresholds: {
+    earDrowsinessThreshold: 0.18,
+    earConsecFrames: 15,
+    marYawnThreshold: 0.55,
+    headPitchDownwardThreshold: -20,
+    headYawOffroadThreshold: 25,
+    phoneConfidence: 0.45,
+    phoneMinVisibleMs: 1000,
+    phoneCooldownSeconds: 6,
+    weaponConfidence: 0.6,
+    weaponMinFrames: 8,
+    accidentGForceThreshold: 3,
+    accidentSpeedDropKmh: 25,
+    accidentSpeedDropWindowS: 3,
+    accidentCooldownSeconds: 30,
   },
 };
 

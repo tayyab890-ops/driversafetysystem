@@ -37,6 +37,7 @@ try:
         SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", "")
         SMTP_FROM_NAME: str = os.getenv("SMTP_FROM_NAME", "DriveGuard AI")
         SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
+        CONTACT_ADMIN_EMAIL: str = os.getenv("CONTACT_ADMIN_EMAIL", "")
 
         CORS_ORIGINS: List[str] = [
             "http://localhost:3000",
@@ -113,6 +114,7 @@ except ImportError:
         SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", "")
         SMTP_FROM_NAME: str = os.getenv("SMTP_FROM_NAME", "DriveGuard AI")
         SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
+        CONTACT_ADMIN_EMAIL: str = os.getenv("CONTACT_ADMIN_EMAIL", "")
 
         CORS_ORIGINS: List[str] = [
             "http://localhost:3000",

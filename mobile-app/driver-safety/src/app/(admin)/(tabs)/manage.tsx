@@ -1,6 +1,7 @@
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { LegalLinks } from '../../../components/brand/LegalLinks';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
@@ -11,7 +12,7 @@ import { TextField } from '../../../components/ui/TextField';
 import type { DriverSummary, PlanEntitlement } from '../../../domain/types';
 import { useAppModules } from '../../../modules/appContainer';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../../theme/tokens';
+import { Spacing, Type, Typography } from '../../../theme/tokens';
 
 export default function AdminManageScreen() {
   const router = useRouter();
@@ -67,18 +68,17 @@ export default function AdminManageScreen() {
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadDrivers()}>
       <View style={styles.headerRow}>
-        <View style={styles.headerText}>
-          <Text style={[styles.title, { color: palette.textPrimary }]}>Manage Fleet</Text>
+        <View style={[styles.headerText, { minWidth: 0 }]}>
+          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+            Manage
+          </Text>
           {session?.account.organizationName ? (
-            <Text style={[styles.caption, { color: palette.textSecondary }]}>
+            <Text style={[styles.caption, { color: palette.textSecondary }]} numberOfLines={1}>
               {session.account.organizationName}
             </Text>
           ) : null}
         </View>
-        <ActionButton
-          label="Add Driver"
-          onPress={() => router.push('/(admin)/enroll-driver')}
-        />
+        <ActionButton label="Add" onPress={() => router.push('/(admin)/enroll-driver')} />
       </View>
 
       {plan ? (
@@ -90,11 +90,8 @@ export default function AdminManageScreen() {
               tone={plan.tier === 'pro' ? 'safe' : 'accent'}
             />
           </View>
-          <Text style={[styles.sub, { color: palette.textSecondary }]}>
-            {plan.statusLabel}
-          </Text>
-          <Text style={[styles.caption, { color: palette.textSecondary }]}>
-            Driver seats: {plan.driversUsed ?? drivers.length}/{plan.maxDrivers ?? 3}. Upgrade on the Web Portal for more capacity.
+          <Text style={[styles.caption, { color: palette.textSecondary }]} numberOfLines={1}>
+            Seats {plan.driversUsed ?? drivers.length}/{plan.maxDrivers ?? 3}
           </Text>
         </SurfaceCard>
       ) : null}
@@ -105,10 +102,26 @@ export default function AdminManageScreen() {
 
       <SurfaceCard style={styles.card}>
         <ActionButton
-          label="Open Fleet Analytics (7d / 30d / 90d)"
+          label="Vehicles"
+          variant="secondary"
+          onPress={() => router.push('/(admin)/vehicles')}
+        />
+        <ActionButton
+          label="Analytics"
           variant="secondary"
           onPress={() => router.push('/(admin)/analytics')}
         />
+        <ActionButton
+          label="Profile"
+          variant="ghost"
+          onPress={() => router.push('/(admin)/profile')}
+        />
+        <ActionButton
+          label="About"
+          variant="secondary"
+          onPress={() => router.push('/(admin)/about' as Href)}
+        />
+        <LegalLinks />
       </SurfaceCard>
 
       <TextField
@@ -144,10 +157,12 @@ export default function AdminManageScreen() {
                   tone={driver.isActive ? 'safe' : 'critical'}
                 />
               </View>
-              <Text style={[styles.sub, { color: palette.textSecondary }]}>
-                {driver.vehicle} • {driver.totalTrips} trips • {driver.totalAlerts} alerts
+              <Text style={[styles.sub, { color: palette.textSecondary }]} numberOfLines={1}>
+                {driver.vehicle} · {driver.totalTrips} trips · {driver.totalAlerts} alerts
               </Text>
-              <Text style={[styles.caption, { color: palette.textSecondary }]}>{driver.email}</Text>
+              <Text style={[styles.caption, { color: palette.textSecondary }]} numberOfLines={1}>
+                {driver.email}
+              </Text>
             </SurfaceCard>
           </Pressable>
         ))
@@ -189,8 +204,7 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   card: {
     gap: Spacing.md,
@@ -202,6 +216,7 @@ const styles = StyleSheet.create({
     fontSize: Typography.body,
     fontWeight: '600',
     flex: 1,
+    minWidth: 0,
   },
   sectionTitle: {
     fontSize: Typography.subtitle,

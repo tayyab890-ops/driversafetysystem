@@ -10,11 +10,11 @@ export default function DriverTabsLayout() {
     <BottomTabBarProvider>
       <NativeTabs
         backgroundColor={palette.bgSurface}
-        indicatorColor={palette.bgElevated}
-        iconColor={{ default: palette.textSecondary, selected: palette.accentPrimary }}
+        indicatorColor={palette.accentPrimary}
+        iconColor={{ default: palette.textSecondary, selected: palette.textPrimary }}
         labelStyle={{
           default: { color: palette.textSecondary },
-          selected: { color: palette.accentPrimary },
+          selected: { color: palette.textPrimary },
         }}
       >
         <NativeTabs.Trigger name="index">

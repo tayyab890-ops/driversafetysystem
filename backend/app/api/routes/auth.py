@@ -10,13 +10,12 @@ import hashlib
 import json
 import logging
 import re
-import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
@@ -31,7 +30,6 @@ from backend.app.database.connection import get_db
 from backend.app.models.alert import SafetyAlert
 from backend.app.models.mobile_extensions import (
     ConsentRecord,
-    PasswordResetCode,
     PlanEntitlement,
 )
 from backend.app.models.organization import (
@@ -43,21 +41,28 @@ from backend.app.models.organization import (
 from backend.app.models.refresh_token import RefreshToken
 from backend.app.models.session import DrivingSession
 from backend.app.models.user import User
+from backend.app.models.vehicle import Vehicle
 from backend.app.schemas.auth import (
     ChangePasswordRequest,
+    ConfirmEmailChangeRequest,
     ConsentSubmitRequest,
     DeleteAccountRequest,
     ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     OAuthLoginRequest,
     RefreshRequest,
+    RegisterPendingResponse,
     RegisterPersonalRequest,
     RegisterRequest,
+    RequestEmailChangeRequest,
+    ResendOtpRequest,
     ResetPasswordRequest,
     TokenResponse,
     UserResponse,
+    VerifyEmailRequest,
 )
-from backend.app.services.email import send_password_reset_email
+from backend.app.services.otp import dispatch_otp_email, issue_otp, verify_otp
 
 logger = logging.getLogger("DriveGuardAuth")
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -84,6 +89,11 @@ def _serialize_user(user: User, db: Session) -> UserResponse:
             org_type = org.org_type
             plan_tier = org.plan_tier
             max_drivers = org.max_drivers
+    vehicle_display = user.vehicle_id
+    if user.vehicle_id:
+        veh = db.query(Vehicle).filter(Vehicle.id == user.vehicle_id).first()
+        if veh:
+            vehicle_display = veh.label
     return UserResponse(
         id=user.id,
         name=user.name,
@@ -95,12 +105,30 @@ def _serialize_user(user: User, db: Session) -> UserResponse:
         is_org_owner=bool(getattr(user, "is_org_owner", False)),
         plan_tier=plan_tier,
         max_drivers=max_drivers,
-        vehicle_id=user.vehicle_id,
+        vehicle_id=vehicle_display,
         phone=user.phone,
         avatar=user.avatar,
         is_active=user.is_active,
         must_change_password=bool(getattr(user, "must_change_password", False)),
+        email_verified=bool(getattr(user, "email_verified", True)),
+        pending_email=getattr(user, "pending_email", None),
     )
+
+
+def _send_signup_otp(db: Session, user: User) -> dict:
+    raw, _rec, allowed = issue_otp(
+        db, email=user.email, purpose="signup_verify", user_id=user.id
+    )
+    if not allowed:
+        return {
+            "sent": False,
+            "mode": "rate_limited",
+            "detail": "Please wait before requesting another code.",
+        }
+    result = dispatch_otp_email("signup_verify", user.email, raw)
+    if settings.ENV != "production" and not result.get("sent"):
+        logger.info("[DEV SIGNUP OTP] email=%s code=%s", user.email, raw)
+    return result
 
 
 def _ensure_entitlement(db: Session, user: User) -> None:
@@ -293,13 +321,12 @@ def _verify_apple_token(id_token: str) -> dict:
     raise HTTPException(status_code=401, detail="Invalid Apple identity token.")
 
 
-@router.post("/register-personal", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register-personal", response_model=RegisterPendingResponse, status_code=status.HTTP_201_CREATED)
 def register_personal_driver(
     payload: RegisterPersonalRequest, response: Response, db: Session = Depends(get_db)
 ):
     """
-    Register a Personal Driver account: solo org (org_type=personal) + owner driver.
-    No admin/fleet UI — separate from Fleet Manager accounts.
+    Register a Personal Driver account. Session tokens are issued only after email OTP verify.
     """
     email = payload.email.strip().lower()
     if db.query(User).filter(User.email == email).first():
@@ -329,20 +356,32 @@ def register_personal_driver(
         is_active=True,
         must_change_password=False,
         is_org_owner=True,
+        email_verified=False,
     )
     db.add(user)
     db.flush()
+    _ensure_entitlement(db, user)
+    email_result = _send_signup_otp(db, user)
+    db.commit()
 
-    return _issue_session_tokens(db, response, user, payload.device_id, payload.platform)
+    return RegisterPendingResponse(
+        email=email,
+        emailSent=bool(email_result.get("sent")),
+        emailMode=str(email_result.get("mode", "unknown")),
+        emailStatus=str(email_result.get("detail", "")),
+        message=(
+            "Check your inbox for a 6-digit code."
+            if email_result.get("sent")
+            else "Account created. If email is not configured, check server logs for the OTP in development."
+        ),
+    )
 
 
-@router.post("/register-fleet", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register-fleet", response_model=RegisterPendingResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=RegisterPendingResponse, status_code=status.HTTP_201_CREATED)
 def register_fleet_admin(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)):
     """
-    Register a new Fleet Manager (Admin) account and provision their SaaS Organization.
-    Public Driver self-registration is disabled — Drivers are enrolled by their Fleet Manager
-    or use POST /api/auth/register-personal for a solo Personal Driver account.
+    Register a Fleet Manager. Session tokens are issued only after email OTP verify.
     """
     if payload.role == "driver":
         raise HTTPException(
@@ -377,11 +416,81 @@ def register_fleet_admin(payload: RegisterRequest, response: Response, db: Sessi
         is_active=True,
         must_change_password=False,
         is_org_owner=True,
+        email_verified=False,
     )
     db.add(user)
     db.flush()
+    _ensure_entitlement(db, user)
+    email_result = _send_signup_otp(db, user)
+    db.commit()
 
+    return RegisterPendingResponse(
+        email=email,
+        emailSent=bool(email_result.get("sent")),
+        emailMode=str(email_result.get("mode", "unknown")),
+        emailStatus=str(email_result.get("detail", "")),
+        message=(
+            "Check your inbox for a 6-digit code."
+            if email_result.get("sent")
+            else "Account created. If email is not configured, check server logs for the OTP in development."
+        ),
+    )
+
+
+@router.post("/verify-email", response_model=TokenResponse)
+def verify_email(payload: VerifyEmailRequest, response: Response, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    try:
+        verify_otp(db, email=email, code=payload.code, purpose="signup_verify")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    user.email_verified = True
+    db.commit()
+    db.refresh(user)
     return _issue_session_tokens(db, response, user, payload.device_id, payload.platform)
+
+
+@router.post("/resend-otp")
+def resend_otp(payload: ResendOtpRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    purpose = (payload.purpose or "signup_verify").strip()
+    if purpose not in ("signup_verify", "password_reset", "email_change"):
+        raise HTTPException(status_code=422, detail="Invalid OTP purpose.")
+
+    user = db.query(User).filter(User.email == email).first()
+    if purpose == "email_change":
+        if not user or not user.pending_email:
+            return {"message": "If a change is pending, a code has been sent.", "emailSent": False}
+        target = user.pending_email
+        raw, _rec, allowed = issue_otp(db, email=target, purpose=purpose, user_id=user.id)
+    elif purpose == "signup_verify":
+        if not user or user.email_verified:
+            return {"message": "If an account needs verification, a code has been sent.", "emailSent": False}
+        target = email
+        raw, _rec, allowed = issue_otp(db, email=target, purpose=purpose, user_id=user.id)
+    else:
+        target = email
+        raw, _rec, allowed = issue_otp(
+            db, email=target, purpose=purpose, user_id=user.id if user else None
+        )
+
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Please wait before requesting another code.")
+
+    result = dispatch_otp_email(purpose, target, raw)
+    if settings.ENV != "production" and not result.get("sent"):
+        logger.info("[DEV OTP RESEND] purpose=%s email=%s code=%s", purpose, target, raw)
+    db.commit()
+    return {
+        "message": "If eligible, a new code has been sent.",
+        "emailSent": bool(result.get("sent")),
+        "emailMode": str(result.get("mode", "")),
+        "emailStatus": str(result.get("detail", "")),
+    }
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -419,6 +528,13 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"This account is registered as '{user.role}'. Please select the correct access terminal.",
+        )
+
+    if not bool(getattr(user, "email_verified", True)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email not verified. Enter the 6-digit code sent to your inbox, or request a new one.",
+            headers={"X-Email-Verification-Required": "1"},
         )
 
     return _issue_session_tokens(db, response, user, payload.device_id, payload.platform)
@@ -459,6 +575,11 @@ def oauth_login(
 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account has been deactivated.")
+
+    # OAuth providers verify email ownership — treat as verified.
+    if not bool(getattr(user, "email_verified", True)):
+        user.email_verified = True
+        db.commit()
 
     return _issue_session_tokens(db, response, user, payload.device_id, payload.platform)
 
@@ -556,50 +677,46 @@ def get_me(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return _serialize_user(user, db)
 
 
-@router.post("/forgot-password")
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
 def forgot_password(
     payload: ForgotPasswordRequest,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    """Issue a 6-digit password reset code and send it via SMTP (with safe log fallback)."""
+    """Issue a 6-digit password reset code via shared OTP pipeline."""
     email = payload.email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
+    email_sent = False
+    email_mode = "none"
+    email_status = ""
     if user:
-        raw_code = f"{secrets.randbelow(900000) + 100000}"
-        code_hash = hashlib.sha256(raw_code.encode()).hexdigest()
-        db.add(
-            PasswordResetCode(
-                email=email,
-                code_hash=code_hash,
-                expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
-            )
+        raw, _rec, allowed = issue_otp(
+            db, email=email, purpose="password_reset", user_id=user.id
         )
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Please wait before requesting another code.")
+        result = dispatch_otp_email("password_reset", email, raw)
+        email_sent = bool(result.get("sent"))
+        email_mode = str(result.get("mode", "unknown"))
+        email_status = str(result.get("detail", ""))
+        if settings.ENV != "production" and not email_sent:
+            logger.info("[DEV PASSWORD RESET] email=%s code=%s", email, raw)
         db.commit()
-        background_tasks.add_task(send_password_reset_email, email, raw_code)
-        if settings.ENV != "production":
-            logger.info(f"[DEV PASSWORD RESET] email={email} code={raw_code}")
-    return {"message": "If an account matches that email, a 6-digit verification code has been sent."}
+    return ForgotPasswordResponse(
+        message="If an account matches that email, a 6-digit verification code has been sent.",
+        emailSent=email_sent,
+        emailMode=email_mode,
+        emailStatus=email_status,
+    )
 
 
 @router.post("/reset-password")
 def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
     """Verify reset code and update account password."""
     email = payload.email.strip().lower()
-    code_hash = hashlib.sha256(payload.code.strip().encode()).hexdigest()
-    record = (
-        db.query(PasswordResetCode)
-        .filter(
-            PasswordResetCode.email == email,
-            PasswordResetCode.code_hash == code_hash,
-            PasswordResetCode.used_at.is_(None),
-        )
-        .order_by(PasswordResetCode.created_at.desc())
-        .first()
-    )
-    exp = _utc_aware(record.expires_at) if record else None
-    if not record or not exp or exp < datetime.now(timezone.utc):
-        raise HTTPException(status_code=400, detail="Verification code is invalid or expired.")
+    try:
+        verify_otp(db, email=email, code=payload.code, purpose="password_reset")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     user = db.query(User).filter(User.email == email).first()
     if not user:
@@ -607,7 +724,6 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
 
     user.hashed_password = hash_password(payload.new_password)
     user.must_change_password = False
-    record.used_at = datetime.now(timezone.utc)
     db.query(RefreshToken).filter(RefreshToken.user_id == user.id).update({"revoked": True})
     db.commit()
     return {"message": "Password reset successfully."}
@@ -626,6 +742,94 @@ def change_password(
     user.must_change_password = False
     db.commit()
     return {"message": "Password updated successfully."}
+
+
+@router.post("/request-email-change")
+def request_email_change(
+    payload: RequestEmailChangeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Start email change: OTP is sent to the new address."""
+    new_email = payload.new_email.strip().lower()
+    if new_email == user.email.lower():
+        raise HTTPException(status_code=400, detail="That is already your email.")
+    if db.query(User).filter(User.email == new_email).first():
+        raise HTTPException(status_code=409, detail="That email is already in use.")
+
+    user.pending_email = new_email
+    raw, _rec, allowed = issue_otp(
+        db, email=new_email, purpose="email_change", user_id=user.id
+    )
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Please wait before requesting another code.")
+    result = dispatch_otp_email("email_change", new_email, raw)
+    if settings.ENV != "production" and not result.get("sent"):
+        logger.info("[DEV EMAIL CHANGE OTP] email=%s code=%s", new_email, raw)
+    db.commit()
+    return {
+        "message": "Enter the code sent to your new email.",
+        "pendingEmail": new_email,
+        "emailSent": bool(result.get("sent")),
+        "emailMode": str(result.get("mode", "")),
+        "emailStatus": str(result.get("detail", "")),
+    }
+
+
+@router.post("/confirm-email-change", response_model=UserResponse)
+def confirm_email_change(
+    payload: ConfirmEmailChangeRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Confirm pending email with OTP and update the account email."""
+    pending = (user.pending_email or "").strip().lower()
+    if not pending:
+        raise HTTPException(status_code=400, detail="No email change is pending.")
+    try:
+        verify_otp(db, email=pending, code=payload.code, purpose="email_change")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if db.query(User).filter(User.email == pending, User.id != user.id).first():
+        raise HTTPException(status_code=409, detail="That email is already in use.")
+
+    user.email = pending
+    user.pending_email = None
+    user.email_verified = True
+    db.commit()
+    db.refresh(user)
+    return _serialize_user(user, db)
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_me(
+    payload: dict = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Update editable profile fields (name, phone). Email changes use OTP endpoints."""
+    if "name" in payload and payload["name"] is not None:
+        name = str(payload["name"]).strip()
+        if len(name) < 2:
+            raise HTTPException(status_code=422, detail="Name must be at least 2 characters.")
+        user.name = name[:120]
+    if "phone" in payload:
+        phone = payload["phone"]
+        user.phone = (str(phone).strip()[:32] if phone else None)
+    # Drivers on personal accounts may set a free-text vehicle label until assigned via Vehicles.
+    if "vehicle_id" in payload and user.role == "driver":
+        org = (
+            db.query(Organization).filter(Organization.id == user.organization_id).first()
+            if user.organization_id
+            else None
+        )
+        if org and org.org_type == "personal":
+            vid = payload["vehicle_id"]
+            user.vehicle_id = (str(vid).strip()[:100] if vid else None)
+    db.commit()
+    db.refresh(user)
+    return _serialize_user(user, db)
 
 
 @router.post("/consent")

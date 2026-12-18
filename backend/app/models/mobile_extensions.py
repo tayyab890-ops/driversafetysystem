@@ -52,11 +52,16 @@ class DevicePushToken(Base):
 
 
 class PasswordResetCode(Base):
+    """OTP codes for password reset, signup verify, and email change."""
+
     __tablename__ = "password_reset_codes"
 
     id = Column(String(50), primary_key=True, default=lambda: f"PRC-{uuid.uuid4().hex[:8].upper()}")
     email = Column(String(120), nullable=False, index=True)
     code_hash = Column(String(64), nullable=False)
+    # 'password_reset' | 'signup_verify' | 'email_change'
+    purpose = Column(String(40), nullable=False, default="password_reset", index=True)
+    user_id = Column(String(50), nullable=True, index=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     used_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

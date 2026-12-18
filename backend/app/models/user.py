@@ -33,6 +33,10 @@ class User(Base):
     oauth_sub = Column(String(255), nullable=True, index=True)
     is_active = Column(Boolean, default=True)
     must_change_password = Column(Boolean, nullable=False, default=False)
+    # Public signup must verify email OTP before session tokens are issued
+    email_verified = Column(Boolean, nullable=False, default=False)
+    # Pending email change awaiting OTP confirmation
+    pending_email = Column(String(120), nullable=True)
     # True for Personal Driver owners and Fleet Manager (admin) owners of an organization
     is_org_owner = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

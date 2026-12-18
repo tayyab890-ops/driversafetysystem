@@ -1,15 +1,18 @@
-import { Ionicons } from '@expo/vector-icons';
 import { Link, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { BrandLogo } from '../../components/brand/BrandLogo';
+import { GuardLine } from '../../components/brand/GuardLine';
+import { LegalLinks } from '../../components/brand/LegalLinks';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ErrorBanner } from '../../components/ui/ErrorBanner';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextField } from '../../components/ui/TextField';
+import { TransportHttpError } from '../../seams/backendTransport';
 import { useAppModules } from '../../modules/appContainer';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Spacing, Type } from '../../theme/tokens';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -24,7 +27,7 @@ export default function LoginScreen() {
   const handlePasswordLogin = async () => {
     setError('');
     if (!email.trim() || !password) {
-      setError('Enter both your email and password.');
+      setError('Enter email and password.');
       return;
     }
     setLoading(true);
@@ -32,7 +35,18 @@ export default function LoginScreen() {
       const session = await auth.signInWithPassword(email.trim(), password);
       router.replace(session.account.role === 'admin' ? '/(admin)/(tabs)' : '/(driver)/(tabs)');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Check your credentials and network.');
+      const msg = err instanceof Error ? err.message : 'Unable to sign in.';
+      if (
+        (err instanceof TransportHttpError && err.status === 403 && /not verified/i.test(msg)) ||
+        /not verified/i.test(msg)
+      ) {
+        router.push({
+          pathname: '/(auth)/verify-email',
+          params: { email: email.trim().toLowerCase() },
+        });
+        return;
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -41,13 +55,11 @@ export default function LoginScreen() {
   return (
     <ScreenContainer>
       <View style={styles.header}>
-        <View style={[styles.brandBadge, { backgroundColor: palette.bgElevated, borderColor: palette.borderHairline }]}>
-          <Ionicons name="shield-checkmark" size={22} color={palette.accentPrimary} />
-          <Text style={[styles.brandText, { color: palette.textPrimary }]}>DriveGuard AI</Text>
-        </View>
-        <Text style={[styles.title, { color: palette.textPrimary }]}>Sign In</Text>
+        <BrandLogo variant="stacked" width={168} />
+        <GuardLine />
+        <Text style={[styles.title, { color: palette.textPrimary }]}>Sign in</Text>
         <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Sign in with Personal Driver, Fleet Manager, or enrolled Fleet Driver credentials. Your workspace opens by role.
+          Personal, Fleet Manager, or enrolled driver.
         </Text>
       </View>
 
@@ -69,42 +81,20 @@ export default function LoginScreen() {
           onChangeText={setPassword}
           secureTextEntry
           autoComplete="password"
-          placeholder="Enter your password"
+          placeholder="Password"
         />
-        <ActionButton
-          label="Sign In"
-          loading={loading}
-          onPress={() => void handlePasswordLogin()}
-        />
+        <ActionButton label="Sign in" loading={loading} onPress={() => void handlePasswordLogin()} />
         <Link href="/(auth)/forgot-password" asChild>
-          <ActionButton label="Forgot Password?" variant="ghost" disabled={loading} onPress={() => {}} />
+          <ActionButton label="Forgot password?" variant="ghost" disabled={loading} onPress={() => {}} />
         </Link>
-      </SurfaceCard>
-
-      <SurfaceCard style={styles.infoCard}>
-        <View style={styles.infoRow}>
-          <Ionicons name="people-outline" size={20} color={palette.accentPrimary} />
-          <View style={styles.infoTextWrap}>
-            <Text style={[styles.infoTitle, { color: palette.textPrimary }]}>Fleet Drivers</Text>
-            <Text style={[styles.infoSub, { color: palette.textSecondary }]}>
-              If your Fleet Manager enrolled you, sign in with the email and temporary password they sent.
-            </Text>
-          </View>
-        </View>
       </SurfaceCard>
 
       <View style={styles.footer}>
-        <Text style={[styles.footerText, { color: palette.textSecondary }]}>
-          New to DriveGuard?
-        </Text>
+        <Text style={[styles.footerText, { color: palette.textSecondary }]}>New here?</Text>
         <Link href="/(auth)/register" asChild>
-          <ActionButton
-            label="Create Account — Personal or Fleet"
-            variant="secondary"
-            disabled={loading}
-            onPress={() => {}}
-          />
+          <ActionButton label="Create account" variant="secondary" disabled={loading} onPress={() => {}} />
         </Link>
+        <LegalLinks />
       </View>
     </ScreenContainer>
   );
@@ -112,62 +102,28 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   header: {
-    gap: Spacing.xs,
-    paddingTop: Spacing.md,
-  },
-  brandBadge: {
-    flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: Spacing.xs,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    marginBottom: Spacing.xs,
-  },
-  brandText: {
-    fontSize: Typography.caption,
-    fontWeight: '700',
+    gap: Spacing.md,
+    paddingTop: Spacing.md,
+    overflow: 'hidden',
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
+    textAlign: 'center',
   },
   subtitle: {
-    fontSize: Typography.bodySm,
-    lineHeight: 20,
+    ...Type.bodySm,
+    textAlign: 'center',
   },
   formCard: {
     gap: Spacing.md,
   },
-  infoCard: {
-    gap: Spacing.sm,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    gap: Spacing.md,
-    alignItems: 'flex-start',
-  },
-  infoTextWrap: {
-    flex: 1,
-    gap: 2,
-  },
-  infoTitle: {
-    fontSize: Typography.bodySm,
-    fontWeight: '700',
-  },
-  infoSub: {
-    fontSize: Typography.caption,
-    lineHeight: 18,
-  },
   footer: {
-    alignItems: 'stretch',
-    gap: Spacing.sm,
+    alignItems: 'center',
+    gap: Spacing.xs,
     paddingBottom: Spacing.lg,
   },
   footerText: {
-    fontSize: Typography.bodySm,
-    textAlign: 'center',
+    ...Type.bodySm,
   },
 });

@@ -151,6 +151,13 @@ export default function AdminAlertsScreen() {
                   tone={alert.severity === 'critical' ? 'critical' : 'caution'}
                 />
               </View>
+              <Text style={[styles.caption, { color: palette.textSecondary }]}>
+                {alert.category === 'weapon'
+                  ? 'Weapon candidate — verify'
+                  : alert.category === 'phone'
+                    ? 'Phone object'
+                    : alert.category}
+              </Text>
               <Text style={[styles.sub, { color: palette.textSecondary }]}>{alert.description}</Text>
               <View style={styles.headerRow}>
                 <Text style={[styles.caption, { color: palette.textSecondary }]}>

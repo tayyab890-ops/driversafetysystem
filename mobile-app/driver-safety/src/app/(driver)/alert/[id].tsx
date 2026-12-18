@@ -102,6 +102,32 @@ export default function DriverAlertDetailScreen() {
             </Text>
           </SurfaceCard>
 
+          {alert.category === 'weapon' || alert.metadata?.requiresVerification ? (
+            <SurfaceCard style={styles.card}>
+              <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
+                Human verification required
+              </Text>
+              <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                This is an unconfirmed cabin threat candidate from weapon YOLO — not proof. Stay calm,
+                keep driving safely if you can, and let fleet dispatch review the alert.
+              </Text>
+              {alert.metadata?.objectClass ? (
+                <Text style={[styles.caption, { color: palette.textSecondary }]}>
+                  Detected class: {alert.metadata.objectClass}
+                </Text>
+              ) : null}
+            </SurfaceCard>
+          ) : null}
+
+          {alert.category === 'phone' ? (
+            <SurfaceCard style={styles.card}>
+              <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Phone object</Text>
+              <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                A phone was detected in the cabin camera. Put it away and keep your eyes on the road.
+              </Text>
+            </SurfaceCard>
+          ) : null}
+
           {alert.metadata ? (
             <SurfaceCard style={styles.card}>
               <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Sensor Context</Text>
@@ -118,6 +144,11 @@ export default function DriverAlertDetailScreen() {
               {alert.metadata.elapsedMs !== undefined ? (
                 <Text style={[styles.sub, { color: palette.textSecondary }]}>
                   Duration: {(alert.metadata.elapsedMs / 1000).toFixed(2)}s
+                </Text>
+              ) : null}
+              {alert.metadata.objectClass ? (
+                <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                  Object class: {alert.metadata.objectClass}
                 </Text>
               ) : null}
             </SurfaceCard>

@@ -296,18 +296,40 @@ export class SyncQueue {
     const criticalInc = input.severity === 'critical' ? 1 : 0;
     const nextSafetyState: SafetyState =
       input.severity === 'critical' ? 'critical' : input.severity === 'high' ? 'warning' : 'caution';
+    const scorePenalty =
+      input.severity === 'critical' ? 22 : input.severity === 'high' ? 14 : input.severity === 'medium' ? 8 : 4;
+    const currentScore = trip?.safetyScore ?? 100;
+    const nextScore = Math.max(35, currentScore - scorePenalty);
+
     await this.db.run(
       `UPDATE trips
        SET alert_count = alert_count + 1,
            critical_alerts = critical_alerts + ?,
+           safety_score = CASE
+             WHEN lifecycle_state = 'completed' THEN safety_score
+             ELSE MIN(safety_score, ?)
+           END,
            safety_state = CASE WHEN lifecycle_state = 'completed' THEN safety_state ELSE ? END,
            sync_status = 'pending'
        WHERE client_uuid = ?`,
-      [criticalInc, nextSafetyState, clientUuid],
+      [criticalInc, nextScore, nextSafetyState, clientUuid],
     );
 
     await this.notify();
     return alert;
+  }
+
+  async updateTripScore(clientUuid: string, safetyScore: number, safetyState: SafetyState): Promise<void> {
+    await this.init();
+    const clamped = Math.max(35, Math.min(100, Math.round(safetyScore)));
+    await this.db.run(
+      `UPDATE trips
+       SET safety_score = MIN(safety_score, ?),
+           safety_state = CASE WHEN lifecycle_state = 'completed' THEN safety_state ELSE ? END,
+           sync_status = 'pending'
+       WHERE client_uuid = ? AND lifecycle_state != 'completed'`,
+      [clamped, safetyState, clientUuid],
+    );
   }
 
   /**
@@ -324,7 +346,17 @@ export class SyncQueue {
       1,
       Math.round((Date.parse(endIso) - Date.parse(existing.startTime)) / 60_000),
     );
-    const score = finalScore ?? existing.safetyScore;
+
+    let score = finalScore ?? existing.safetyScore;
+    // Never leave a trip at a perfect 100 when alerts fired during the drive
+    if ((finalScore == null || Number.isNaN(finalScore)) && existing.alertCount > 0) {
+      const penalty =
+        existing.criticalAlerts * 22 +
+        Math.max(0, existing.alertCount - existing.criticalAlerts) * 10;
+      score = Math.min(existing.safetyScore, Math.max(35, 100 - penalty));
+    } else if (finalScore != null && !Number.isNaN(finalScore)) {
+      score = Math.min(existing.safetyScore, Math.max(35, Math.round(finalScore)));
+    }
 
     await this.db.run(
       `UPDATE trips

@@ -6,6 +6,7 @@ import type {
   DriverSummary,
   EnrolledDriverResult,
   FleetAnalyticsData,
+  FleetVehicle,
   PaginatedResult,
   SafetyAlert,
   Trip,
@@ -90,6 +91,40 @@ export class FleetOperations {
     sendEmail?: boolean;
   }): Promise<EnrolledDriverResult> {
     return this.auth.authenticatedCall((token) => this.transport.enrollDriver(token, input));
+  }
+
+  async listVehicles(activeOnly = true): Promise<FleetVehicle[]> {
+    return this.auth.authenticatedCall((token) => this.transport.listVehicles(token, activeOnly));
+  }
+
+  async createVehicle(input: {
+    label: string;
+    plate?: string;
+    makeModel?: string;
+  }): Promise<FleetVehicle> {
+    return this.auth.authenticatedCall((token) => this.transport.createVehicle(token, input));
+  }
+
+  async updateVehicle(
+    vehicleId: string,
+    patch: { label?: string; plate?: string; makeModel?: string; isActive?: boolean },
+  ): Promise<FleetVehicle> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.updateVehicle(token, vehicleId, patch),
+    );
+  }
+
+  async deleteVehicle(vehicleId: string): Promise<void> {
+    return this.auth.authenticatedCall((token) => this.transport.deleteVehicle(token, vehicleId));
+  }
+
+  async assignVehicle(
+    driverId: string,
+    vehicleId: string | null,
+  ): Promise<{ id: string; vehicleId?: string | null }> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.assignVehicle(token, driverId, vehicleId),
+    );
   }
 
   async toggleDriverStatus(driverId: string): Promise<{ id: string; isActive: boolean }> {

@@ -62,7 +62,7 @@ export function SimpleTrendChart({
     <View>
       <View style={styles.headerRow}>
         <Text style={[styles.title, { color: palette.textPrimary }]}>{title}</Text>
-        <Text style={[styles.latest, { color: palette.accentPrimary }]}>
+        <Text style={[styles.latest, { color: palette.textPrimary }]}>
           {latest.value}
           {unit}
         </Text>

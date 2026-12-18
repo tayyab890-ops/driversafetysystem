@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { LegalLinks } from '../../components/brand/LegalLinks';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { ScreenContainer } from '../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -10,7 +11,7 @@ import { CURRENT_BIOMETRIC_POLICY_VERSION } from '../../domain/defaults';
 import { useAppModules } from '../../modules/appContainer';
 import type { PermissionStatus } from '../../seams/devicePlatform';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Spacing, Type, Typography } from '../../theme/tokens';
 
 export default function OnboardingPermissions() {
   const router = useRouter();
@@ -79,7 +80,7 @@ export default function OnboardingPermissions() {
           />
         </View>
         <Text style={[styles.permBody, { color: palette.textSecondary }]}>
-          Used strictly while Drive Mode is open in the foreground to measure eye closure and head posture. Video is processed on-device by default and never recorded or saved. Microphone access is never requested.
+          Used only while Drive Mode is open. Frames are sent to the DriveGuard session for analysis and are not saved as a video. The microphone is never requested.
         </Text>
         {cameraPerm === 'denied' ? (
           <ActionButton
@@ -121,6 +122,13 @@ export default function OnboardingPermissions() {
         ) : null}
       </SurfaceCard>
 
+      <SurfaceCard>
+        <Text style={[styles.permTitle, { color: palette.textPrimary }]}>Location</Text>
+        <Text style={[styles.permBody, { color: palette.textSecondary }]}>
+          Location is optional. It is requested later, only if you turn on mileage tracking during a trip. This screen does not ask for location, and the app does not use background location.
+        </Text>
+      </SurfaceCard>
+
       <SurfaceCard elevated>
         <Pressable
           accessibilityRole="checkbox"
@@ -139,6 +147,8 @@ export default function OnboardingPermissions() {
         </Pressable>
       </SurfaceCard>
 
+      <LegalLinks />
+
       <ActionButton
         label="Agree & Continue to Sign In"
         disabled={!consentChecked}
@@ -154,11 +164,10 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   title: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   subtitle: {
-    fontSize: Typography.body,
+    ...Type.body,
     lineHeight: 22,
   },
   card: {
@@ -175,11 +184,11 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   permTitle: {
+    fontFamily: Fonts.bodySemiBold,
     fontSize: Typography.body,
-    fontWeight: '600',
   },
   permBody: {
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
   consentRow: {
@@ -189,7 +198,7 @@ const styles = StyleSheet.create({
   },
   consentText: {
     flex: 1,
-    fontSize: Typography.bodySm,
+    ...Type.bodySm,
     lineHeight: 20,
   },
 });

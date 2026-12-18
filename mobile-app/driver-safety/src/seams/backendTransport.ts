@@ -15,9 +15,12 @@ import type {
   DriverWeeklyReport,
   EnrolledDriverResult,
   FleetAnalyticsData,
+  AiEngineConfig,
   FleetPolicyBounds,
+  FleetVehicle,
   PaginatedResult,
   PlanEntitlement,
+  RegisterPendingResponse,
   SafetyAlert,
   SafetyState,
   TelemetryPoint,
@@ -27,7 +30,58 @@ import type {
 import {
   DEFAULT_DRIVER_PREFERENCES,
   DEFAULT_FLEET_POLICY_BOUNDS,
+  RECOMMENDED_AI_ENGINE,
 } from '../domain/defaults';
+
+function finiteNumber(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function mapAiEngineConfig(raw: unknown): AiEngineConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = raw as {
+    source?: unknown;
+    updatedAt?: unknown;
+    modules?: Record<string, unknown>;
+    thresholds?: Record<string, unknown>;
+  };
+  if (body.source !== 'platform') return null;
+  const recommended = RECOMMENDED_AI_ENGINE;
+  const modules = body.modules ?? {};
+  const thresholds = body.thresholds ?? {};
+  const flag = (key: keyof AiEngineConfig['modules']): boolean =>
+    typeof modules[key] === 'boolean' ? Boolean(modules[key]) : recommended.modules[key];
+  const num = (key: keyof AiEngineConfig['thresholds']): number =>
+    finiteNumber(thresholds[key], recommended.thresholds[key]);
+  return {
+    source: 'platform',
+    updatedAt: typeof body.updatedAt === 'string' ? body.updatedAt : null,
+    modules: {
+      drowsinessEnabled: flag('drowsinessEnabled'),
+      distractionEnabled: flag('distractionEnabled'),
+      phoneDetectionEnabled: flag('phoneDetectionEnabled'),
+      weaponDetectionEnabled: flag('weaponDetectionEnabled'),
+      accidentDetectionEnabled: flag('accidentDetectionEnabled'),
+    },
+    thresholds: {
+      earDrowsinessThreshold: num('earDrowsinessThreshold'),
+      earConsecFrames: num('earConsecFrames'),
+      marYawnThreshold: num('marYawnThreshold'),
+      headPitchDownwardThreshold: num('headPitchDownwardThreshold'),
+      headYawOffroadThreshold: num('headYawOffroadThreshold'),
+      phoneConfidence: num('phoneConfidence'),
+      phoneMinVisibleMs: num('phoneMinVisibleMs'),
+      phoneCooldownSeconds: num('phoneCooldownSeconds'),
+      weaponConfidence: num('weaponConfidence'),
+      weaponMinFrames: num('weaponMinFrames'),
+      accidentGForceThreshold: num('accidentGForceThreshold'),
+      accidentSpeedDropKmh: num('accidentSpeedDropKmh'),
+      accidentSpeedDropWindowS: num('accidentSpeedDropWindowS'),
+      accidentCooldownSeconds: num('accidentCooldownSeconds'),
+    },
+  };
+}
 
 export class TransportHttpError extends Error {
   public readonly status: number;
@@ -67,7 +121,7 @@ export interface BackendTransport {
     password: string;
     phone?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload>;
+  }): Promise<RegisterPendingResponse>;
   registerPersonalDriver(input: {
     name: string;
     email: string;
@@ -75,19 +129,53 @@ export interface BackendTransport {
     phone?: string;
     vehicleId?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload>;
+  }): Promise<RegisterPendingResponse>;
+  verifyEmail(email: string, code: string, deviceId: string): Promise<AuthResponsePayload>;
+  resendOtp(email: string, purpose?: string): Promise<{ message: string; emailSent?: boolean }>;
   refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload>;
   logoutSession(refreshToken: string, accessToken: string): Promise<void>;
   getMe(accessToken: string): Promise<Account>;
-  requestPasswordReset(email: string): Promise<{ message: string }>;
+  requestPasswordReset(email: string): Promise<{
+    message: string;
+    emailSent?: boolean;
+    emailMode?: string;
+    emailStatus?: string;
+  }>;
   completePasswordReset(email: string, code: string, newPassword: string): Promise<void>;
   changePassword(accessToken: string, currentPassword: string, newPassword: string): Promise<void>;
+  requestEmailChange(accessToken: string, newEmail: string): Promise<{
+    message: string;
+    pendingEmail?: string;
+    emailSent?: boolean;
+  }>;
+  confirmEmailChange(accessToken: string, code: string): Promise<Account>;
+  updateAuthProfile(
+    accessToken: string,
+    patch: { name?: string; phone?: string; vehicleId?: string },
+  ): Promise<Account>;
   recordConsent(accessToken: string, consent: ConsentRecord): Promise<void>;
   deleteAccount(accessToken: string, passwordOrToken?: string): Promise<void>;
+  listVehicles(accessToken: string, activeOnly?: boolean): Promise<FleetVehicle[]>;
+  createVehicle(
+    accessToken: string,
+    input: { label: string; plate?: string; makeModel?: string },
+  ): Promise<FleetVehicle>;
+  updateVehicle(
+    accessToken: string,
+    vehicleId: string,
+    patch: { label?: string; plate?: string; makeModel?: string; isActive?: boolean },
+  ): Promise<FleetVehicle>;
+  deleteVehicle(accessToken: string, vehicleId: string): Promise<void>;
+  assignVehicle(
+    accessToken: string,
+    driverId: string,
+    vehicleId: string | null,
+  ): Promise<{ id: string; vehicleId?: string | null }>;
 
   // Driver Domain & Read-Only Plan Entitlement
   getPlanEntitlement(accessToken: string): Promise<PlanEntitlement>;
   getFleetPolicyBounds(accessToken: string): Promise<FleetPolicyBounds>;
+  getAiEngineConfig(accessToken: string): Promise<AiEngineConfig | null>;
   getDriverPreferences(accessToken: string): Promise<DriverPreferences>;
   saveDriverPreferences(accessToken: string, prefs: DriverPreferences): Promise<DriverPreferences>;
   updateDriverProfile(
@@ -239,10 +327,33 @@ export class FastApiTransportAdapter implements BackendTransport {
             ? Number(maxDriversRaw)
             : undefined,
       mustChangePassword: Boolean(raw.must_change_password ?? raw.mustChangePassword),
+      emailVerified: raw.email_verified !== false && raw.emailVerified !== false,
+      pendingEmail: raw.pending_email
+        ? String(raw.pending_email)
+        : raw.pendingEmail
+          ? String(raw.pendingEmail)
+          : undefined,
       vehicleId: raw.vehicle_id ? String(raw.vehicle_id) : raw.vehicleId ? String(raw.vehicleId) : undefined,
       phone: raw.phone ? String(raw.phone) : undefined,
       avatar: raw.avatar ? String(raw.avatar) : undefined,
       isActive: raw.is_active !== false && raw.isActive !== false,
+    };
+  }
+
+  private mapVehicle(raw: Record<string, unknown>): FleetVehicle {
+    return {
+      id: String(raw.id),
+      organizationId: String(raw.organizationId ?? raw.organization_id ?? ''),
+      label: String(raw.label ?? ''),
+      plate: raw.plate ? String(raw.plate) : undefined,
+      makeModel: raw.makeModel ? String(raw.makeModel) : raw.make_model ? String(raw.make_model) : undefined,
+      isActive: raw.isActive !== false && raw.is_active !== false,
+      assignedDriverId: raw.assignedDriverId
+        ? String(raw.assignedDriverId)
+        : raw.assigned_driver_id
+          ? String(raw.assigned_driver_id)
+          : null,
+      createdAt: raw.createdAt ? String(raw.createdAt) : raw.created_at ? String(raw.created_at) : undefined,
     };
   }
 
@@ -333,6 +444,23 @@ export class FastApiTransportAdapter implements BackendTransport {
           ? 'cleared'
           : 'pending';
 
+    const objectClass =
+      raw.objectClass != null
+        ? String(raw.objectClass)
+        : raw.object_class != null
+          ? String(raw.object_class)
+          : undefined;
+    const baseMeta = (raw.metadata as SafetyAlert['metadata']) ?? undefined;
+    const metadata =
+      objectClass || category === 'weapon' || category === 'phone'
+        ? {
+            ...baseMeta,
+            objectClass: objectClass ?? baseMeta?.objectClass,
+            requiresVerification:
+              category === 'weapon' ? true : baseMeta?.requiresVerification,
+          }
+        : baseMeta;
+
     return {
       id: String(raw.id ?? ''),
       clientUuid: String(raw.clientUuid ?? raw.id ?? ''),
@@ -350,7 +478,7 @@ export class FastApiTransportAdapter implements BackendTransport {
       adminTriageStatus,
       triageNote: raw.triageNote ? String(raw.triageNote) : undefined,
       syncStatus: 'synced',
-      metadata: (raw.metadata as SafetyAlert['metadata']) ?? undefined,
+      metadata,
     };
   }
 
@@ -409,7 +537,7 @@ export class FastApiTransportAdapter implements BackendTransport {
     password: string;
     phone?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload> {
+  }): Promise<RegisterPendingResponse> {
     const res = await this.request<Record<string, unknown>>('/api/auth/register-fleet', {
       method: 'POST',
       body: {
@@ -424,9 +552,12 @@ export class FastApiTransportAdapter implements BackendTransport {
       },
     });
     return {
-      accessToken: String(res.access_token),
-      refreshToken: String(res.refresh_token),
-      account: this.mapAccount(res.user as Record<string, unknown>),
+      requiresEmailVerification: true,
+      email: String(res.email ?? input.email.trim().toLowerCase()),
+      emailSent: Boolean(res.emailSent ?? res.email_sent),
+      emailMode: String(res.emailMode ?? res.email_mode ?? ''),
+      emailStatus: String(res.emailStatus ?? res.email_status ?? ''),
+      message: String(res.message ?? 'Enter the 6-digit code sent to your email.'),
     };
   }
 
@@ -437,7 +568,7 @@ export class FastApiTransportAdapter implements BackendTransport {
     phone?: string;
     vehicleId?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload> {
+  }): Promise<RegisterPendingResponse> {
     const res = await this.request<Record<string, unknown>>('/api/auth/register-personal', {
       method: 'POST',
       body: {
@@ -451,10 +582,37 @@ export class FastApiTransportAdapter implements BackendTransport {
       },
     });
     return {
+      requiresEmailVerification: true,
+      email: String(res.email ?? input.email.trim().toLowerCase()),
+      emailSent: Boolean(res.emailSent ?? res.email_sent),
+      emailMode: String(res.emailMode ?? res.email_mode ?? ''),
+      emailStatus: String(res.emailStatus ?? res.email_status ?? ''),
+      message: String(res.message ?? 'Enter the 6-digit code sent to your email.'),
+    };
+  }
+
+  async verifyEmail(email: string, code: string, deviceId: string): Promise<AuthResponsePayload> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/verify-email', {
+      method: 'POST',
+      body: {
+        email: email.trim().toLowerCase(),
+        code: code.trim(),
+        device_id: deviceId,
+        platform: 'mobile',
+      },
+    });
+    return {
       accessToken: String(res.access_token),
       refreshToken: String(res.refresh_token),
       account: this.mapAccount(res.user as Record<string, unknown>),
     };
+  }
+
+  async resendOtp(email: string, purpose = 'signup_verify'): Promise<{ message: string; emailSent?: boolean }> {
+    return this.request('/api/auth/resend-otp', {
+      method: 'POST',
+      body: { email: email.trim().toLowerCase(), purpose },
+    });
   }
 
   async refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload> {
@@ -504,6 +662,111 @@ export class FastApiTransportAdapter implements BackendTransport {
     });
   }
 
+  async requestEmailChange(
+    accessToken: string,
+    newEmail: string,
+  ): Promise<{ message: string; pendingEmail?: string; emailSent?: boolean }> {
+    const res = await this.request<Record<string, unknown>>('/api/auth/request-email-change', {
+      method: 'POST',
+      token: accessToken,
+      body: { new_email: newEmail.trim().toLowerCase() },
+    });
+    return {
+      message: String(res.message ?? ''),
+      pendingEmail: res.pendingEmail ? String(res.pendingEmail) : undefined,
+      emailSent: Boolean(res.emailSent),
+    };
+  }
+
+  async confirmEmailChange(accessToken: string, code: string): Promise<Account> {
+    const raw = await this.request<Record<string, unknown>>('/api/auth/confirm-email-change', {
+      method: 'POST',
+      token: accessToken,
+      body: { code: code.trim() },
+    });
+    return this.mapAccount(raw);
+  }
+
+  async updateAuthProfile(
+    accessToken: string,
+    patch: { name?: string; phone?: string; vehicleId?: string },
+  ): Promise<Account> {
+    const raw = await this.request<Record<string, unknown>>('/api/auth/me', {
+      method: 'PATCH',
+      token: accessToken,
+      body: { name: patch.name, phone: patch.phone, vehicle_id: patch.vehicleId },
+    });
+    return this.mapAccount(raw);
+  }
+
+  async listVehicles(accessToken: string, activeOnly = true): Promise<FleetVehicle[]> {
+    const qs = `?active_only=${activeOnly ? 'true' : 'false'}`;
+    const res = await this.request<{ items?: Record<string, unknown>[] }>(`/api/admin/vehicles${qs}`, {
+      token: accessToken,
+    });
+    return (res.items ?? []).map((v) => this.mapVehicle(v));
+  }
+
+  async createVehicle(
+    accessToken: string,
+    input: { label: string; plate?: string; makeModel?: string },
+  ): Promise<FleetVehicle> {
+    const raw = await this.request<Record<string, unknown>>('/api/admin/vehicles', {
+      method: 'POST',
+      token: accessToken,
+      body: {
+        label: input.label.trim(),
+        plate: input.plate?.trim() || undefined,
+        make_model: input.makeModel?.trim() || undefined,
+      },
+    });
+    return this.mapVehicle(raw);
+  }
+
+  async updateVehicle(
+    accessToken: string,
+    vehicleId: string,
+    patch: { label?: string; plate?: string; makeModel?: string; isActive?: boolean },
+  ): Promise<FleetVehicle> {
+    const raw = await this.request<Record<string, unknown>>(`/api/admin/vehicles/${vehicleId}`, {
+      method: 'PATCH',
+      token: accessToken,
+      body: {
+        label: patch.label,
+        plate: patch.plate,
+        make_model: patch.makeModel,
+        is_active: patch.isActive,
+      },
+    });
+    return this.mapVehicle(raw);
+  }
+
+  async deleteVehicle(accessToken: string, vehicleId: string): Promise<void> {
+    await this.request(`/api/admin/vehicles/${vehicleId}`, {
+      method: 'DELETE',
+      token: accessToken,
+    });
+  }
+
+  async assignVehicle(
+    accessToken: string,
+    driverId: string,
+    vehicleId: string | null,
+  ): Promise<{ id: string; vehicleId?: string | null }> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/admin/drivers/${driverId}/assign-vehicle`,
+      {
+        method: 'POST',
+        token: accessToken,
+        body: { vehicle_id: vehicleId },
+      },
+    );
+    return {
+      id: String(raw.id),
+      vehicleId: raw.vehicleId != null ? String(raw.vehicleId) : raw.vehicle_id != null ? String(raw.vehicle_id) : null,
+    };
+  }
+
   async recordConsent(accessToken: string, consent: ConsentRecord): Promise<void> {
     await this.request('/api/auth/consent', {
       method: 'POST',
@@ -533,6 +796,15 @@ export class FastApiTransportAdapter implements BackendTransport {
       return cfg.fleetPolicyBounds ?? DEFAULT_FLEET_POLICY_BOUNDS;
     } catch {
       return DEFAULT_FLEET_POLICY_BOUNDS;
+    }
+  }
+
+  async getAiEngineConfig(): Promise<AiEngineConfig | null> {
+    try {
+      const cfg = await this.request<{ aiEngine?: unknown }>('/api/config/mobile');
+      return mapAiEngineConfig(cfg.aiEngine);
+    } catch {
+      return null;
     }
   }
 
@@ -747,6 +1019,7 @@ export class FastApiTransportAdapter implements BackendTransport {
       email: String(raw.email ?? ''),
       phone: raw.phone ? String(raw.phone) : undefined,
       vehicle: String(raw.vehicle ?? 'Unassigned'),
+      vehicleId: raw.vehicleId ? String(raw.vehicleId) : raw.vehicle_id ? String(raw.vehicle_id) : undefined,
       isActive: raw.isActive !== false,
       safetyScore: Number(raw.safetyScore ?? raw.avgSafetyScore ?? 100),
       totalTrips: Number(raw.totalTrips ?? raw.totalSessions ?? 0),
@@ -924,6 +1197,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
   private consents = new Map<string, ConsentRecord[]>();
   private trips = new Map<string, Trip>();
   private alerts = new Map<string, SafetyAlert>();
+  private vehicles = new Map<string, FleetVehicle>();
   private resetCodes = new Map<string, string>();
   private fleetListeners = new Set<(event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void>();
   private seq = 100;
@@ -931,6 +1205,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
   public refreshCallCount = 0;
   public pushTokens: { accountId: string; token: string; platform: string }[] = [];
   public policyBounds: FleetPolicyBounds = { ...DEFAULT_FLEET_POLICY_BOUNDS };
+  public platformAiEngine: AiEngineConfig | null = null;
 
   constructor() {
     this.seedInitialData();
@@ -1168,6 +1443,9 @@ export class InMemoryTransportAdapter implements BackendTransport {
     if (!match.isActive) {
       throw new TransportHttpError(403, 'Account is currently suspended.');
     }
+    if (match.emailVerified === false) {
+      throw new TransportHttpError(403, 'Email not verified. Enter the 6-digit code sent to your inbox.');
+    }
     // Multi-device safe: preserves existing refresh tokens on other devices
     return this.issueTokens(match, deviceId);
   }
@@ -1197,7 +1475,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
     password: string;
     phone?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload> {
+  }): Promise<RegisterPendingResponse> {
     const norm = input.email.trim().toLowerCase();
     const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
     if (exists) {
@@ -1221,6 +1499,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
       planTier: 'free',
       maxDrivers: 3,
       mustChangePassword: false,
+      emailVerified: false,
       phone: input.phone?.trim() || undefined,
       isActive: true,
       memberSince: 'December 2026',
@@ -1239,7 +1518,15 @@ export class InMemoryTransportAdapter implements BackendTransport {
       isOrgOwner: true,
       syncedAt: new Date().toISOString(),
     });
-    return this.issueTokens(created, input.deviceId);
+    this.resetCodes.set(`signup:${norm}`, '482910');
+    return {
+      requiresEmailVerification: true,
+      email: norm,
+      emailSent: true,
+      emailMode: 'mock',
+      emailStatus: 'Mock OTP: 482910',
+      message: 'Enter the 6-digit code sent to your email.',
+    };
   }
 
   async registerPersonalDriver(input: {
@@ -1249,7 +1536,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
     phone?: string;
     vehicleId?: string;
     deviceId: string;
-  }): Promise<AuthResponsePayload> {
+  }): Promise<RegisterPendingResponse> {
     const norm = input.email.trim().toLowerCase();
     const exists = Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm);
     if (exists) {
@@ -1273,6 +1560,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
       planTier: 'free',
       maxDrivers: 1,
       mustChangePassword: false,
+      emailVerified: false,
       phone: input.phone?.trim() || undefined,
       vehicleId: input.vehicleId?.trim() || undefined,
       isActive: true,
@@ -1292,7 +1580,36 @@ export class InMemoryTransportAdapter implements BackendTransport {
       isOrgOwner: true,
       syncedAt: new Date().toISOString(),
     });
-    return this.issueTokens(created, input.deviceId);
+    this.resetCodes.set(`signup:${norm}`, '482910');
+    return {
+      requiresEmailVerification: true,
+      email: norm,
+      emailSent: true,
+      emailMode: 'mock',
+      emailStatus: 'Mock OTP: 482910',
+      message: 'Enter the 6-digit code sent to your email.',
+    };
+  }
+
+  async verifyEmail(email: string, code: string, deviceId: string): Promise<AuthResponsePayload> {
+    const norm = email.trim().toLowerCase();
+    const expected = this.resetCodes.get(`signup:${norm}`) ?? '482910';
+    if (code.trim() !== expected) {
+      throw new TransportHttpError(400, 'Verification code is invalid or expired.');
+    }
+    const acc = Array.from(this.accounts.values()).find((a) => a.email.toLowerCase() === norm);
+    if (!acc) throw new TransportHttpError(404, 'Account not found.');
+    acc.emailVerified = true;
+    this.resetCodes.delete(`signup:${norm}`);
+    return this.issueTokens(acc, deviceId);
+  }
+
+  async resendOtp(email: string, purpose = 'signup_verify'): Promise<{ message: string; emailSent?: boolean }> {
+    const norm = email.trim().toLowerCase();
+    const key = purpose === 'password_reset' ? norm : `${purpose.replace('_verify', '')}:${norm}`;
+    this.resetCodes.set(purpose === 'password_reset' ? norm : `signup:${norm}`, '482910');
+    void key;
+    return { message: 'If eligible, a new code has been sent.', emailSent: true };
   }
 
   async refreshSession(refreshToken: string, deviceId: string): Promise<AuthResponsePayload> {
@@ -1349,6 +1666,115 @@ export class InMemoryTransportAdapter implements BackendTransport {
       throw new TransportHttpError(422, 'New password must be at least 8 characters.');
     }
     acc.password = newPassword;
+  }
+
+  async requestEmailChange(
+    accessToken: string,
+    newEmail: string,
+  ): Promise<{ message: string; pendingEmail?: string; emailSent?: boolean }> {
+    const acc = this.requireAccount(accessToken);
+    const norm = newEmail.trim().toLowerCase();
+    if (Array.from(this.accounts.values()).some((a) => a.email.toLowerCase() === norm)) {
+      throw new TransportHttpError(409, 'That email is already in use.');
+    }
+    acc.pendingEmail = norm;
+    this.resetCodes.set(`email_change:${norm}`, '482910');
+    return { message: 'Enter the code sent to your new email.', pendingEmail: norm, emailSent: true };
+  }
+
+  async confirmEmailChange(accessToken: string, code: string): Promise<Account> {
+    const acc = this.requireAccount(accessToken);
+    const pending = (acc.pendingEmail || '').toLowerCase();
+    if (!pending) throw new TransportHttpError(400, 'No email change is pending.');
+    if (code.trim() !== (this.resetCodes.get(`email_change:${pending}`) ?? '482910')) {
+      throw new TransportHttpError(400, 'Verification code is invalid or expired.');
+    }
+    acc.email = pending;
+    acc.pendingEmail = undefined;
+    acc.emailVerified = true;
+    this.resetCodes.delete(`email_change:${pending}`);
+    return this.stripPassword(acc);
+  }
+
+  async updateAuthProfile(
+    accessToken: string,
+    patch: { name?: string; phone?: string; vehicleId?: string },
+  ): Promise<Account> {
+    const acc = this.requireAccount(accessToken);
+    if (patch.name != null) acc.name = patch.name.trim();
+    if (patch.phone !== undefined) acc.phone = patch.phone.trim() || undefined;
+    if (patch.vehicleId !== undefined && acc.orgType === 'personal') {
+      acc.vehicleId = patch.vehicleId.trim() || undefined;
+    }
+    return this.stripPassword(acc);
+  }
+
+  async listVehicles(accessToken: string, activeOnly = true): Promise<FleetVehicle[]> {
+    const admin = this.requireAccount(accessToken, 'admin');
+    return Array.from(this.vehicles.values()).filter(
+      (v) =>
+        v.organizationId === admin.organizationId &&
+        (!activeOnly || v.isActive),
+    );
+  }
+
+  async createVehicle(
+    accessToken: string,
+    input: { label: string; plate?: string; makeModel?: string },
+  ): Promise<FleetVehicle> {
+    const admin = this.requireAccount(accessToken, 'admin');
+    const id = this.nextId('VEH');
+    const veh: FleetVehicle = {
+      id,
+      organizationId: admin.organizationId || '',
+      label: input.label.trim(),
+      plate: input.plate?.trim(),
+      makeModel: input.makeModel?.trim(),
+      isActive: true,
+      assignedDriverId: null,
+    };
+    this.vehicles.set(id, veh);
+    return veh;
+  }
+
+  async updateVehicle(
+    accessToken: string,
+    vehicleId: string,
+    patch: { label?: string; plate?: string; makeModel?: string; isActive?: boolean },
+  ): Promise<FleetVehicle> {
+    this.requireAccount(accessToken, 'admin');
+    const veh = this.vehicles.get(vehicleId);
+    if (!veh) throw new TransportHttpError(404, 'Vehicle not found.');
+    if (patch.label != null) veh.label = patch.label.trim();
+    if (patch.plate !== undefined) veh.plate = patch.plate?.trim() || undefined;
+    if (patch.makeModel !== undefined) veh.makeModel = patch.makeModel?.trim() || undefined;
+    if (patch.isActive !== undefined) veh.isActive = patch.isActive;
+    return veh;
+  }
+
+  async deleteVehicle(accessToken: string, vehicleId: string): Promise<void> {
+    this.requireAccount(accessToken, 'admin');
+    this.vehicles.delete(vehicleId);
+    for (const acc of this.accounts.values()) {
+      if (acc.vehicleId === vehicleId) acc.vehicleId = undefined;
+    }
+  }
+
+  async assignVehicle(
+    accessToken: string,
+    driverId: string,
+    vehicleId: string | null,
+  ): Promise<{ id: string; vehicleId?: string | null }> {
+    this.requireAccount(accessToken, 'admin');
+    const driver = this.accounts.get(driverId);
+    if (!driver || driver.role !== 'driver') throw new TransportHttpError(404, 'Driver not found.');
+    if (vehicleId) {
+      for (const acc of this.accounts.values()) {
+        if (acc.vehicleId === vehicleId && acc.id !== driverId) acc.vehicleId = undefined;
+      }
+    }
+    driver.vehicleId = vehicleId || undefined;
+    return { id: driver.id, vehicleId: driver.vehicleId ?? null };
   }
 
   async recordConsent(accessToken: string, consent: ConsentRecord): Promise<void> {
@@ -1412,6 +1838,17 @@ export class InMemoryTransportAdapter implements BackendTransport {
   async getFleetPolicyBounds(accessToken: string): Promise<FleetPolicyBounds> {
     this.requireAccount(accessToken);
     return { ...this.policyBounds };
+  }
+
+  async getAiEngineConfig(accessToken: string): Promise<AiEngineConfig | null> {
+    this.requireAccount(accessToken);
+    if (!this.platformAiEngine || this.platformAiEngine.source !== 'platform') return null;
+    return {
+      source: 'platform',
+      updatedAt: this.platformAiEngine.updatedAt ?? null,
+      modules: { ...this.platformAiEngine.modules },
+      thresholds: { ...this.platformAiEngine.thresholds },
+    };
   }
 
   async getDriverPreferences(accessToken: string): Promise<DriverPreferences> {
@@ -1689,6 +2126,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
       email: a.email,
       phone: a.phone,
       vehicle: a.vehicleId ?? 'Unassigned',
+      vehicleId: a.vehicleId,
       isActive: a.isActive,
       safetyScore:
         trips.length > 0 ? Math.round(trips.reduce((s, t) => s + t.safetyScore, 0) / trips.length) : 100,
@@ -1766,6 +2204,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
       planTier: admin.planTier ?? 'free',
       maxDrivers: admin.maxDrivers,
       mustChangePassword: true,
+      emailVerified: true,
       vehicleId: input.vehicle?.trim() || undefined,
       phone: input.phone?.trim() || undefined,
       isActive: true,

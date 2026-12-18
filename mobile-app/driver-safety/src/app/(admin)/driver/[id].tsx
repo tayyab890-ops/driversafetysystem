@@ -1,6 +1,6 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ActionButton } from '../../../components/ui/ActionButton';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { ErrorBanner } from '../../../components/ui/ErrorBanner';
@@ -8,7 +8,7 @@ import { SafetyScoreRing } from '../../../components/ui/SafetyScoreRing';
 import { ScreenContainer } from '../../../components/ui/ScreenContainer';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { SurfaceCard } from '../../../components/ui/SurfaceCard';
-import type { DriverDetail } from '../../../domain/types';
+import type { DriverDetail, FleetVehicle } from '../../../domain/types';
 import { useAppModules } from '../../../modules/appContainer';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
 import { Spacing, Typography } from '../../../theme/tokens';
@@ -20,6 +20,7 @@ export default function AdminDriverDetailScreen() {
   const { palette } = useCalmTheme();
 
   const [driver, setDriver] = useState<DriverDetail | null>(null);
+  const [vehicles, setVehicles] = useState<FleetVehicle[]>([]);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState('');
@@ -29,8 +30,12 @@ export default function AdminDriverDetailScreen() {
     setLoading(true);
     setError('');
     try {
-      const detail = await fleet.getDriverDetail(id);
+      const [detail, veh] = await Promise.all([
+        fleet.getDriverDetail(id),
+        fleet.listVehicles(true).catch(() => [] as FleetVehicle[]),
+      ]);
       setDriver(detail);
+      setVehicles(veh);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load driver profile.');
     } finally {
@@ -64,6 +69,24 @@ export default function AdminDriverDetailScreen() {
       await fleet.callDriver(phone);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to open phone dialer.');
+    }
+  };
+
+  const handleAssignVehicle = async (vehicleId: string | null) => {
+    if (!driver) return;
+    setUpdating(true);
+    setError('');
+    try {
+      const res = await fleet.assignVehicle(driver.id, vehicleId);
+      const label =
+        vehicleId == null
+          ? 'Unassigned'
+          : vehicles.find((v) => v.id === vehicleId)?.label || vehicleId;
+      setDriver({ ...driver, vehicle: label, vehicleId: res.vehicleId ?? undefined });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to assign vehicle.');
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -108,14 +131,45 @@ export default function AdminDriverDetailScreen() {
           </SurfaceCard>
 
           <SurfaceCard style={styles.actionsCard}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Vehicle</Text>
+            <View style={styles.vehicleList}>
+              <Pressable
+                onPress={() => void handleAssignVehicle(null)}
+                style={[
+                  styles.vehicleChip,
+                  {
+                    borderColor: !driver.vehicleId ? palette.accentPrimary : palette.borderHairline,
+                  },
+                ]}
+              >
+                <Text style={{ color: palette.textPrimary, fontSize: Typography.caption }}>Unassigned</Text>
+              </Pressable>
+              {vehicles.map((v) => (
+                <Pressable
+                  key={v.id}
+                  onPress={() => void handleAssignVehicle(v.id)}
+                  style={[
+                    styles.vehicleChip,
+                    {
+                      borderColor:
+                        driver.vehicleId === v.id ? palette.accentPrimary : palette.borderHairline,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: palette.textPrimary, fontSize: Typography.caption }} numberOfLines={1}>
+                    {v.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             {driver.phone ? (
               <ActionButton
-                label={`Call Driver (${driver.phone})`}
+                label={`Call (${driver.phone})`}
                 onPress={() => void handleCallDriver(driver.phone!)}
               />
             ) : null}
             <ActionButton
-              label={driver.isActive ? 'Suspend Driver' : 'Activate Driver'}
+              label={driver.isActive ? 'Suspend' : 'Activate'}
               variant={driver.isActive ? 'danger' : 'safe'}
               loading={updating}
               onPress={() => void handleToggleStatus()}
@@ -169,6 +223,18 @@ const styles = StyleSheet.create({
   },
   actionsCard: {
     gap: Spacing.md,
+  },
+  vehicleList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+  },
+  vehicleChip: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    maxWidth: '100%',
   },
   listCard: {
     gap: Spacing.md,

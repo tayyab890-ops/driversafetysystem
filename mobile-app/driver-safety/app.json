@@ -4,16 +4,15 @@
     "slug": "driver-safety",
     "version": "1.0.0",
     "orientation": "default",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/brand/icon-app.png",
     "scheme": "driversafety",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.driveguardai.mobile",
       "supportsTablet": true,
       "usesAppleSignIn": true,
-      "icon": "./assets/expo.icon",
       "infoPlist": {
-        "NSCameraUsageDescription": "DriveGuard AI uses the front camera while Drive Mode is active to detect signs of drowsiness and distraction. Video is processed on-device by default and is never recorded or stored.",
+        "NSCameraUsageDescription": "DriveGuard AI uses the front camera while Drive Mode is active so the session can check for signs of drowsiness and distraction. Frames are sent for analysis and are not saved as a video recording.",
         "NSLocationWhenInUseUsageDescription": "Optional: Used only when you enable Mileage Tracking to measure distance traveled during monitored trips."
       },
       "privacyManifests": {
@@ -38,10 +37,9 @@
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
-        "backgroundColor": "#0F1419",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/brand/adaptive-foreground.png",
+        "monochromeImage": "./assets/brand/icon-white.png"
       },
       "permissions": [
         "CAMERA",
@@ -63,9 +61,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0F1419",
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "backgroundColor": "#FFFFFF",
+          "image": "./assets/brand/icon-indigo.png",
+          "imageWidth": 200
         }
       ],
       "expo-secure-store",
@@ -74,7 +72,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "DriveGuard AI uses the front camera during Drive Mode to detect fatigue and distraction.",
+          "cameraPermission": "DriveGuard AI uses the front camera while Drive Mode is active so the session can check for signs of drowsiness and distraction. Frames are sent for analysis and are not saved as a video recording.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
@@ -85,7 +83,13 @@
           "locationWhenInUsePermission": "Optional: Used only when you enable Mileage Tracking during trips."
         }
       ],
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/brand/notification-icon.png",
+          "color": "#4F46E5"
+        }
+      ],
       [
         "expo-audio",
         {

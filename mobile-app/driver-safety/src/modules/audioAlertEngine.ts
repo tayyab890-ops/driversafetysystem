@@ -15,32 +15,32 @@ const SEVERITY_PRIORITY: Record<AlertSeverity, number> = {
 };
 
 const COOLDOWN_BY_SEVERITY_MS: Record<AlertSeverity, number> = {
-  low: 6000,
-  medium: 4500,
-  high: 3500,
-  critical: 2500,
+  low: 10000,
+  medium: 8000,
+  high: 4500,
+  critical: 3000,
 };
 
 const VOICE_PROMPTS: Record<AlertCategory, Record<'standard' | 'critical', string>> = {
   drowsiness: {
-    standard: 'Eyes closing. Stay alert.',
-    critical: 'Wake up. Pull over safely.',
+    standard: 'Stay alert.',
+    critical: 'Wake up.',
   },
   distraction: {
-    standard: 'Look ahead on the road.',
-    critical: 'Keep your eyes on the road.',
+    standard: 'Look ahead.',
+    critical: 'Eyes on road.',
   },
   phone: {
-    standard: 'Phone detected. Put it away.',
-    critical: 'Stop using the phone while driving.',
+    standard: 'Phone away.',
+    critical: 'No phone.',
   },
   weapon: {
-    standard: 'Cabin threat candidate. Verify safety.',
-    critical: 'Threat candidate detected. Verify immediately.',
+    standard: 'Verify cabin.',
+    critical: 'Threat — verify.',
   },
   face_absent: {
-    standard: 'Face not visible. Adjust camera.',
-    critical: 'Face not visible. Adjust camera.',
+    standard: 'Face camera.',
+    critical: 'Face camera.',
   },
 };
 
@@ -51,10 +51,12 @@ export class AudioAlertEngine {
     hapticsEnabled: true,
   };
   private configured = false;
+  private sessionActive = false;
   private activeCategory: AlertCategory | null = null;
   private activePriority = -1;
   private repeatTimer: ReturnType<typeof setInterval> | null = null;
   private lastTriggeredByCategory = new Map<AlertCategory, number>();
+  private playGeneration = 0;
 
   private readonly platform: DevicePlatform;
 
@@ -71,6 +73,18 @@ export class AudioAlertEngine {
           ? Math.max(0, Math.min(1, prefs.chimeVolume))
           : this.prefs.chimeVolume,
     };
+  }
+
+  /** Enable alerts for an active drive. Call when Drive Mode starts. */
+  beginSession(): void {
+    this.sessionActive = true;
+    this.lastTriggeredByCategory.clear();
+  }
+
+  /** Hard-mute and stop all audio. Call when Drive Mode ends or pauses. */
+  async endSession(): Promise<void> {
+    this.sessionActive = false;
+    await this.stopAll();
   }
 
   getActiveCategory(): AlertCategory | null {
@@ -99,10 +113,11 @@ export class AudioAlertEngine {
     severity: AlertSeverity;
     nowMs?: number;
   }): Promise<boolean> {
+    if (!this.sessionActive) return false;
+
     const now = input.nowMs ?? Date.now();
     const priority = SEVERITY_PRIORITY[input.severity];
 
-    // Preempt lower-priority active alarm; ignore lower-priority interrupts
     if (this.activeCategory !== null && priority < this.activePriority) {
       return false;
     }
@@ -116,16 +131,26 @@ export class AudioAlertEngine {
     await this.stopLoopOnly();
     await this.ensureSessionConfigured();
 
+    if (!this.sessionActive) return false;
+
     this.activeCategory = input.category;
     this.activePriority = priority;
     this.lastTriggeredByCategory.set(input.category, now);
 
-    await this.playInterventionOnce(input.category, input.severity);
+    const generation = this.playGeneration;
+    await this.playInterventionOnce(input.category, input.severity, generation);
+    if (!this.sessionActive || generation !== this.playGeneration) return false;
 
     if (input.severity === 'high' || input.severity === 'critical') {
-      const intervalMs = input.severity === 'critical' ? 2400 : 3500;
+      const intervalMs = input.severity === 'critical' ? 2800 : 4000;
+      const cat = input.category;
+      const sev = input.severity;
       this.repeatTimer = setInterval(() => {
-        void this.playInterventionOnce(input.category, input.severity);
+        if (!this.sessionActive) {
+          void this.stopAll();
+          return;
+        }
+        void this.playInterventionOnce(cat, sev, this.playGeneration);
       }, intervalMs);
     }
 
@@ -138,6 +163,7 @@ export class AudioAlertEngine {
   }
 
   async stopAll(): Promise<void> {
+    this.playGeneration += 1;
     await this.stopLoopOnly();
     this.activeCategory = null;
     this.activePriority = -1;
@@ -151,7 +177,13 @@ export class AudioAlertEngine {
     }
   }
 
-  private async playInterventionOnce(category: AlertCategory, severity: AlertSeverity): Promise<void> {
+  private async playInterventionOnce(
+    category: AlertCategory,
+    severity: AlertSeverity,
+    generation: number,
+  ): Promise<void> {
+    if (!this.sessionActive || generation !== this.playGeneration) return;
+
     const chime: ChimePattern =
       severity === 'critical'
         ? 'critical'
@@ -164,9 +196,14 @@ export class AudioAlertEngine {
     const haptic: HapticStyle =
       severity === 'critical' ? 'error' : severity === 'high' ? 'warning' : 'medium';
 
-    // Short Bluetooth audio wake-up preamble before primary chime/voice
-    await this.platform.playChime('wake_preamble', Math.min(0.35, this.prefs.chimeVolume));
+    // Preamble only for critical — keeps info prompts snappy
+    if (severity === 'critical') {
+      await this.platform.playChime('wake_preamble', Math.min(0.3, this.prefs.chimeVolume));
+      if (!this.sessionActive || generation !== this.playGeneration) return;
+    }
+
     await this.platform.playChime(chime, this.prefs.chimeVolume);
+    if (!this.sessionActive || generation !== this.playGeneration) return;
 
     if (this.prefs.hapticsEnabled) {
       await this.platform.triggerHaptic(haptic);

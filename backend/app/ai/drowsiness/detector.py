@@ -14,17 +14,20 @@ import logging
 import time
 from typing import Optional, Tuple
 import numpy as np
-from backend.app.core.config import settings
+
+from backend.app.ai.engine_config import AiEngineSnapshot, recommended_snapshot
 
 logger = logging.getLogger("DrowsinessDetector")
 
 
 class DrowsinessDetector:
     def __init__(self):
+        recommended = recommended_snapshot()
         self.baseline_ear: float = 0.280
-        self.ear_threshold: float = settings.EAR_DROWSINESS_THRESHOLD  # 0.180 default
-        self.mar_threshold: float = settings.MAR_YAWN_THRESHOLD  # 0.550
-        self.consec_threshold: int = settings.EAR_CONSEC_FRAMES  # 15 frames (~1.1s at 14 FPS)
+        self.configured_ear_threshold: float = float(recommended.thresholds["earDrowsinessThreshold"])
+        self.ear_threshold: float = self.configured_ear_threshold
+        self.mar_threshold: float = float(recommended.thresholds["marYawnThreshold"])
+        self.consec_threshold: int = int(recommended.thresholds["earConsecFrames"])
         self.microsleep_threshold: int = 25  # frames for microsleep (~1.8s at 14 FPS)
         self.drowsy_ms: float = 1100.0
         self.microsleep_ms: float = 1800.0
@@ -46,6 +49,13 @@ class DrowsinessDetector:
         # new_alert_fired: True after first DB alert fires for this episode (prevents duplicate DB writes)
         self.new_alert_fired: bool = False
         self.new_microsleep_alert_fired: bool = False
+
+    def apply_engine_config(self, snapshot: AiEngineSnapshot) -> None:
+        """Apply the live platform snapshot. Calibration must not replace these values."""
+        self.configured_ear_threshold = float(snapshot.thresholds["earDrowsinessThreshold"])
+        self.ear_threshold = self.configured_ear_threshold
+        self.mar_threshold = float(snapshot.thresholds["marYawnThreshold"])
+        self.consec_threshold = int(snapshot.thresholds["earConsecFrames"])
 
     def evaluate(self, ear: float, mar: float, now_ms: Optional[float] = None) -> Tuple[str, bool, str, bool]:
         """
@@ -91,18 +101,17 @@ class DrowsinessDetector:
                     self.calibration_samples.append(ear)
                     if len(self.calibration_samples) >= 15:
                         self.baseline_ear = float(np.median(self.calibration_samples))
-                        # Set threshold to 62% of open baseline, clamped between 0.140 and 0.190
-                        self.ear_threshold = max(0.140, min(0.190, self.baseline_ear * 0.62))
+                        self.ear_threshold = self.configured_ear_threshold
                         self.is_calibrated = True
                         logger.info(
                             f"[DrowsinessDetector] Driver baseline calibrated: {self.baseline_ear:.3f} | "
-                            f"Dynamic EAR threshold: {self.ear_threshold:.3f}"
+                            f"EAR threshold stays at configured {self.ear_threshold:.3f}"
                         )
                 else:
-                    # Slow adaptive drift tracking under varying ambient cabin lighting
+                    # Track open-eye baseline for telemetry. The alert threshold stays on the platform value.
                     if ear > self.ear_threshold + 0.03:
                         self.baseline_ear = 0.995 * self.baseline_ear + 0.005 * ear
-                        self.ear_threshold = max(0.140, min(0.190, self.baseline_ear * 0.62))
+                        self.ear_threshold = self.configured_ear_threshold
 
             # Yawn evaluation (eyes open only)
             if mar > self.mar_threshold:
@@ -181,7 +190,7 @@ class DrowsinessDetector:
         self.calibration_samples.clear()
         self.is_calibrated = False
         self.baseline_ear = 0.280
-        self.ear_threshold = settings.EAR_DROWSINESS_THRESHOLD
+        self.ear_threshold = self.configured_ear_threshold
         self.last_status = "ATTENTION NORMAL"
         self.alert_active = False
         self.new_alert_fired = False

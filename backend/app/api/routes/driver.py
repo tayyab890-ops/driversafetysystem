@@ -635,24 +635,22 @@ def update_driver_profile(
 ):
     if payload.name and payload.name.strip():
         user.name = payload.name.strip()[:100]
+    org = None
+    if user.organization_id:
+        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
+    # Fleet drivers cannot self-assign vehicles; personal drivers may set a label.
     if payload.vehicle_id is not None:
-        user.vehicle_id = payload.vehicle_id.strip()[:100] or None
+        if org and org.org_type == "personal":
+            user.vehicle_id = payload.vehicle_id.strip()[:100] or None
     if payload.phone is not None:
         user.phone = payload.phone.strip()[:32] or None
     db.commit()
     db.refresh(user)
 
-    org_name = None
-    org_type = None
-    plan_tier = None
-    max_drivers = None
-    if user.organization_id:
-        org = db.query(Organization).filter(Organization.id == user.organization_id).first()
-        if org:
-            org_name = org.name
-            org_type = org.org_type
-            plan_tier = org.plan_tier
-            max_drivers = org.max_drivers
+    org_name = org.name if org else None
+    org_type = org.org_type if org else None
+    plan_tier = org.plan_tier if org else None
+    max_drivers = org.max_drivers if org else None
     return UserResponse(
         id=user.id,
         name=user.name,
@@ -669,4 +667,6 @@ def update_driver_profile(
         avatar=user.avatar,
         is_active=user.is_active,
         must_change_password=bool(getattr(user, "must_change_password", False)),
+        email_verified=bool(getattr(user, "email_verified", True)),
+        pending_email=getattr(user, "pending_email", None),
     )

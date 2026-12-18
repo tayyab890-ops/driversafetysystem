@@ -18,11 +18,33 @@ export interface Account {
   planTier?: PlanTier;
   maxDrivers?: number;
   mustChangePassword?: boolean;
+  emailVerified?: boolean;
+  pendingEmail?: string;
   vehicleId?: string;
   phone?: string;
   avatar?: string;
   isActive: boolean;
   memberSince?: string;
+}
+
+export interface RegisterPendingResponse {
+  requiresEmailVerification: boolean;
+  email: string;
+  emailSent: boolean;
+  emailMode: string;
+  emailStatus: string;
+  message: string;
+}
+
+export interface FleetVehicle {
+  id: string;
+  organizationId: string;
+  label: string;
+  plate?: string;
+  makeModel?: string;
+  isActive: boolean;
+  assignedDriverId?: string | null;
+  createdAt?: string;
 }
 
 export interface EnrolledDriverResult {
@@ -82,6 +104,10 @@ export interface SafetyAlertMetadata {
   yaw?: number;
   pitch?: number;
   elapsedMs?: number;
+  /** Weapon / phone YOLO class label when present */
+  objectClass?: string;
+  /** Weapon candidates always require human verification */
+  requiresVerification?: boolean;
 }
 
 export interface SafetyAlert {
@@ -141,6 +167,38 @@ export interface DriverPreferences {
   hapticsEnabled: boolean;
   autoNightMode: boolean;
   optInMileage: boolean;
+}
+
+export interface AiEngineModules {
+  drowsinessEnabled: boolean;
+  distractionEnabled: boolean;
+  phoneDetectionEnabled: boolean;
+  weaponDetectionEnabled: boolean;
+  accidentDetectionEnabled: boolean;
+}
+
+export interface AiEngineThresholds {
+  earDrowsinessThreshold: number;
+  earConsecFrames: number;
+  marYawnThreshold: number;
+  headPitchDownwardThreshold: number;
+  headYawOffroadThreshold: number;
+  phoneConfidence: number;
+  phoneMinVisibleMs: number;
+  phoneCooldownSeconds: number;
+  weaponConfidence: number;
+  weaponMinFrames: number;
+  accidentGForceThreshold: number;
+  accidentSpeedDropKmh: number;
+  accidentSpeedDropWindowS: number;
+  accidentCooldownSeconds: number;
+}
+
+export interface AiEngineConfig {
+  source: 'platform' | 'recommended';
+  modules: AiEngineModules;
+  thresholds: AiEngineThresholds;
+  updatedAt?: string | null;
 }
 
 export interface PlanEntitlement {
@@ -235,6 +293,7 @@ export interface DriverSummary {
   email: string;
   phone?: string;
   vehicle: string;
+  vehicleId?: string;
   isActive: boolean;
   safetyScore: number;
   totalTrips: number;

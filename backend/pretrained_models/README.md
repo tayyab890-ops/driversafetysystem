@@ -12,5 +12,8 @@ Binary weight checkpoints (`.pt`, `.onnx`, `.tflite`, `.weights`, `.bin`) are ex
 
 ## Weapon detection (Order 2)
 
-- Drop gun/knife YOLO `.pt` or `.onnx` here when available
-- See `docs/AI_WEAPON_DETECTION.md`
+- **Active file:** `weapon_yolov8n.pt`
+- **Source:** [Subh775/Threat-Detection-YOLOv8n](https://huggingface.co/Subh775/Threat-Detection-YOLOv8n) (also `weights/best.pt`)
+- **Classes:** Gun, explosion, grenade, knife
+- Details: `WEAPON_MODEL_SOURCE.md` and `docs/AI_WEAPON_DETECTION.md`
+- No simulation fallback — if this file is missing, `available: false`

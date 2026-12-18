@@ -22,6 +22,7 @@ export default function DriverGroupLayout() {
       <Stack.Screen name="session/[id]" options={{ presentation: 'card' }} />
       <Stack.Screen name="alert/[id]" options={{ presentation: 'modal' }} />
       <Stack.Screen name="profile" options={{ presentation: 'card' }} />
+      <Stack.Screen name="about" options={{ presentation: 'card' }} />
       <Stack.Screen name="delete-account" options={{ presentation: 'card' }} />
     </Stack>
   );

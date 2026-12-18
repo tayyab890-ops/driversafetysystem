@@ -13,7 +13,7 @@ import type { DriverDashboardData, PlanEntitlement } from '../../../domain/types
 import { useAppModules } from '../../../modules/appContainer';
 import type { SyncState } from '../../../modules/syncQueue';
 import { useCalmTheme } from '../../../theme/ThemeProvider';
-import { Spacing, Typography } from '../../../theme/tokens';
+import { Spacing, Type, Typography } from '../../../theme/tokens';
 
 export default function DriverHomeScreen() {
   const router = useRouter();
@@ -72,12 +72,12 @@ export default function DriverHomeScreen() {
   return (
     <ScreenContainer refreshing={refreshing} onRefresh={() => void loadData()}>
       <View style={styles.headerRow}>
-        <View style={styles.headerText}>
-          <Text style={[styles.greeting, { color: palette.textPrimary }]}>
+        <View style={[styles.headerText, { minWidth: 0 }]}>
+          <Text style={[styles.greeting, { color: palette.textPrimary }]} numberOfLines={1}>
             {session?.account.name ?? 'Driver'}
           </Text>
-          <Text style={[styles.vehicleSub, { color: palette.textSecondary }]}>
-            {session?.account.organizationName ? `${session.account.organizationName} • ` : ''}
+          <Text style={[styles.vehicleSub, { color: palette.textSecondary }]} numberOfLines={1}>
+            {session?.account.organizationName ? `${session.account.organizationName} · ` : ''}
             {session?.account.vehicleId ? `Vehicle: ${session.account.vehicleId}` : 'No vehicle assigned'}
           </Text>
         </View>
@@ -222,7 +222,7 @@ export default function DriverHomeScreen() {
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>Recent Safety Alerts</Text>
           <Pressable onPress={() => router.push('/(driver)/(tabs)/history')}>
-            <Text style={[styles.linkText, { color: palette.accentPrimary }]}>View All</Text>
+            <Text style={[styles.linkText, { color: palette.textPrimary }]}>View All</Text>
           </Pressable>
         </View>
 
@@ -270,8 +270,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   greeting: {
-    fontSize: Typography.titleLg,
-    fontWeight: '700',
+    ...Type.titleLg,
   },
   vehicleSub: {
     fontSize: Typography.bodySm,

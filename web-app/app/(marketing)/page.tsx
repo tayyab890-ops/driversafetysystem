@@ -102,7 +102,7 @@ export default function LandingPage() {
         />
         <Watermark mark="icon" color="white" opacity={0.05} crop="right" />
 
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-24 lg:py-28">
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 pb-16 sm:pb-24 lg:pb-28 pt-24 sm:pt-32 lg:pt-36">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
             <div className="lg:col-span-7 space-y-7">
               <Logo variant="horizontal" color="white" size="lg" priority className="gl-rise" />
@@ -222,7 +222,7 @@ export default function LandingPage() {
 
       {/* APP PREVIEW */}
       <section className="relative overflow-hidden gl-band-black py-20 sm:py-24">
-        <Watermark mark="wordmark" color="white" opacity={0.05} crop="bottom" />
+        <Watermark mark="icon" color="white" opacity={0.05} crop="right" />
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6">
           <div className="max-w-xl mb-14 space-y-4">
             <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-white/50 font-semibold">

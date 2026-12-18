@@ -2,6 +2,7 @@ import type {
   Account,
   ConsentRecord,
   DeviceSession,
+  RegisterPendingResponse,
 } from '../domain/types';
 import {
   TransportHttpError,
@@ -207,10 +208,9 @@ export class AuthSession {
     email: string;
     password: string;
     phone?: string;
-  }): Promise<DeviceSession> {
+  }): Promise<RegisterPendingResponse> {
     const deviceId = await this.ensureDeviceId();
-    const payload = await this.transport.registerFleetAdmin({ ...input, deviceId });
-    return this.persistSession(payload, deviceId);
+    return this.transport.registerFleetAdmin({ ...input, deviceId });
   }
 
   async registerPersonalDriver(input: {
@@ -219,15 +219,28 @@ export class AuthSession {
     password: string;
     phone?: string;
     vehicleId?: string;
-  }): Promise<DeviceSession> {
+  }): Promise<RegisterPendingResponse> {
     const deviceId = await this.ensureDeviceId();
-    const payload = await this.transport.registerPersonalDriver({ ...input, deviceId });
+    return this.transport.registerPersonalDriver({ ...input, deviceId });
+  }
+
+  async verifyEmail(email: string, code: string): Promise<DeviceSession> {
+    const deviceId = await this.ensureDeviceId();
+    const payload = await this.transport.verifyEmail(email, code, deviceId);
     return this.persistSession(payload, deviceId);
   }
 
-  async requestPasswordReset(email: string): Promise<string> {
-    const res = await this.transport.requestPasswordReset(email);
-    return res.message;
+  async resendOtp(email: string, purpose = 'signup_verify'): Promise<{ message: string; emailSent?: boolean }> {
+    return this.transport.resendOtp(email, purpose);
+  }
+
+  async requestPasswordReset(email: string): Promise<{
+    message: string;
+    emailSent?: boolean;
+    emailMode?: string;
+    emailStatus?: string;
+  }> {
+    return this.transport.requestPasswordReset(email);
   }
 
   async completePasswordReset(email: string, code: string, newPassword: string): Promise<void> {
@@ -241,6 +254,30 @@ export class AuthSession {
     if (this.session?.account.mustChangePassword) {
       await this.updateCachedAccount({ ...this.session.account, mustChangePassword: false });
     }
+  }
+
+  async requestEmailChange(newEmail: string): Promise<{
+    message: string;
+    pendingEmail?: string;
+    emailSent?: boolean;
+  }> {
+    return this.authenticatedCall((token) => this.transport.requestEmailChange(token, newEmail));
+  }
+
+  async confirmEmailChange(code: string): Promise<Account> {
+    const updated = await this.authenticatedCall((token) =>
+      this.transport.confirmEmailChange(token, code),
+    );
+    await this.updateCachedAccount(updated);
+    return updated;
+  }
+
+  async updateProfile(patch: { name?: string; phone?: string; vehicleId?: string }): Promise<Account> {
+    const updated = await this.authenticatedCall((token) =>
+      this.transport.updateAuthProfile(token, patch),
+    );
+    await this.updateCachedAccount(updated);
+    return updated;
   }
 
   async updateCachedAccount(updated: Account): Promise<void> {

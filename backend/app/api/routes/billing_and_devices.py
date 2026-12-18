@@ -272,57 +272,49 @@ def unregister_push_token(
 
 @router.get("/config/mobile")
 def get_mobile_config(db: Session = Depends(get_db)):
-    """Public mobile remote config + Fleet Policy Bounds (platform settings aware)."""
+    """Public mobile remote config. AI thresholds come from the platform snapshot."""
+    from backend.app.ai.engine_config import get_ai_engine_snapshot, recommended_snapshot
+
+    try:
+        snap = get_ai_engine_snapshot(db)
+    except Exception:
+        snap = recommended_snapshot()
+
+    public = snap.public_dict()
+    thresholds = public["thresholds"]
     try:
         from backend.app.services.platform_settings import get_or_create_platform_settings
 
         cfg = get_or_create_platform_settings(db)
         min_ios = cfg.min_ios_version or settings.MIN_IOS_VERSION
         min_android = cfg.min_android_version or settings.MIN_ANDROID_VERSION
-        modules = {
-            "drowsinessEnabled": bool(cfg.drowsiness_enabled),
-            "distractionEnabled": bool(cfg.distraction_enabled),
-            "phoneDetectionEnabled": bool(cfg.phone_detection_enabled),
-            "weaponDetectionEnabled": bool(cfg.weapon_detection_enabled),
-            "accidentDetectionEnabled": bool(cfg.accident_detection_enabled),
-        }
-        accident = {
-            "gForceThreshold": float(cfg.accident_g_force_threshold),
-            "speedDropKmh": float(cfg.accident_speed_drop_kmh),
-            "speedDropWindowS": float(cfg.accident_speed_drop_window_s),
-            "cooldownSeconds": float(cfg.accident_cooldown_seconds),
-        }
     except Exception:
         min_ios = settings.MIN_IOS_VERSION
         min_android = settings.MIN_ANDROID_VERSION
-        modules = {
-            "drowsinessEnabled": True,
-            "distractionEnabled": True,
-            "phoneDetectionEnabled": True,
-            "weaponDetectionEnabled": True,
-            "accidentDetectionEnabled": True,
-        }
-        accident = {
-            "gForceThreshold": 3.0,
-            "speedDropKmh": 25.0,
-            "speedDropWindowS": 3.0,
-            "cooldownSeconds": 30.0,
-        }
+
+    modules = public["modules"]
+    accident = {
+        "gForceThreshold": float(thresholds["accidentGForceThreshold"]),
+        "speedDropKmh": float(thresholds["accidentSpeedDropKmh"]),
+        "speedDropWindowS": float(thresholds["accidentSpeedDropWindowS"]),
+        "cooldownSeconds": float(thresholds["accidentCooldownSeconds"]),
+    }
 
     return {
         "minIosVersion": min_ios,
         "minAndroidVersion": min_android,
         "modules": modules,
         "accident": accident,
+        "aiEngine": public,
         "fleetPolicyBounds": {
-            "minDrowsyMs": 700,
-            "maxDrowsyMs": 1800,
-            "minMicrosleepMs": 1300,
-            "maxMicrosleepMs": 2600,
-            "minDistractionMs": 500,
-            "maxDistractionMs": 1500,
-            "minFaceAbsentMs": 1500,
-            "maxFaceAbsentMs": 5000,
+            "minDrowsyMs": 1000,
+            "maxDrowsyMs": 2200,
+            "minMicrosleepMs": 1600,
+            "maxMicrosleepMs": 3200,
+            "minDistractionMs": 900,
+            "maxDistractionMs": 2000,
+            "minFaceAbsentMs": 2000,
+            "maxFaceAbsentMs": 6000,
             "minEarThreshold": 0.15,
             "maxEarThreshold": 0.24,
             "minYawDegrees": 15,

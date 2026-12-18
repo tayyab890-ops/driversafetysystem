@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useCalmTheme } from '../../theme/ThemeProvider';
-import { Radii, Spacing, Typography } from '../../theme/tokens';
+import { Fonts, Radii, Spacing, Typography } from '../../theme/tokens';
 
 interface ErrorBannerProps {
   message: string;
@@ -28,7 +28,7 @@ export function ErrorBanner({
         ? palette.statusCaution
         : tone === 'success'
           ? palette.statusSafe
-          : palette.accentPrimary;
+          : palette.textPrimary;
 
   const icon: keyof typeof Ionicons.glyphMap =
     tone === 'error'
@@ -88,9 +88,9 @@ const styles = StyleSheet.create({
   },
   text: {
     flex: 1,
+    fontFamily: Fonts.bodyMedium,
     fontSize: Typography.caption,
     lineHeight: 18,
-    fontWeight: '500',
   },
   actionBtn: {
     paddingHorizontal: Spacing.sm + 2,
@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   actionText: {
+    fontFamily: Fonts.bodyBold,
     fontSize: Typography.caption,
-    fontWeight: '700',
   },
 });

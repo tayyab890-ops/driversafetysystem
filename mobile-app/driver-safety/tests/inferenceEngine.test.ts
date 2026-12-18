@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DEFAULT_DRIVER_PREFERENCES, DEFAULT_FLEET_POLICY_BOUNDS } from '../src/domain/defaults';
-import type { FrameObservation } from '../src/domain/types';
+import { DEFAULT_DRIVER_PREFERENCES, DEFAULT_FLEET_POLICY_BOUNDS, RECOMMENDED_AI_ENGINE } from '../src/domain/defaults';
+import type { AiEngineConfig, FrameObservation } from '../src/domain/types';
 import {
   InferenceEngine,
   resolveConfiguredInferenceMode,
@@ -29,11 +29,13 @@ function obs(
 }
 
 function calibrate(source: SyntheticFrameAdapter, startMs = 0): number {
+  // Calibration needs >= 1800ms of valid samples (CALIBRATION_DURATION_MS)
   source.pushFrame(obs(startMs));
   source.pushFrame(obs(startMs + 600));
   source.pushFrame(obs(startMs + 1200));
-  source.pushFrame(obs(startMs + 1600));
-  return startMs + 1600;
+  source.pushFrame(obs(startMs + 1800));
+  source.pushFrame(obs(startMs + 2000));
+  return startMs + 2000;
 }
 
 test('InferenceEngine retains calibration across source reconnects and enforces millisecond drowsiness/microsleep escalation', async () => {
@@ -58,17 +60,17 @@ test('InferenceEngine retains calibration across source reconnects and enforces 
   assert.equal(engine.getSnapshot().isCalibrating, false);
   assert.ok(engine.getSnapshot().baseline);
 
-  // Feed closed eyes at 5 FPS (200ms intervals): drowsy at 1100ms, microsleep escalation at 1800ms
+  // Balanced preset: drowsyMs=1400, microsleepMs=2100 (timer starts on first closed frame)
   source.pushFrame(obs(t0 + 200, { ear: 0.12 }));
   source.pushFrame(obs(t0 + 800, { ear: 0.12 }));
   assert.equal(events.length, 0);
 
-  source.pushFrame(obs(t0 + 1350, { ear: 0.12 })); // 1150ms elapsed -> high drowsiness
+  source.pushFrame(obs(t0 + 1650, { ear: 0.12 })); // 1450ms closed -> high drowsiness
   assert.equal(events.length, 1);
   assert.equal(events[0].category, 'drowsiness');
   assert.equal(events[0].severity, 'high');
 
-  source.pushFrame(obs(t0 + 2050, { ear: 0.11 })); // 1850ms elapsed -> critical microsleep escalation!
+  source.pushFrame(obs(t0 + 2350, { ear: 0.11 })); // 2150ms closed -> critical microsleep
   assert.equal(events.length, 2);
   assert.equal(events[1].category, 'drowsiness');
   assert.equal(events[1].severity, 'critical');
@@ -97,6 +99,45 @@ test('InferenceEngine clamps driver preferences inside FleetPolicyBounds and ste
   assert.equal(engine.getSnapshot().thermalThrottled, true);
   assert.equal(engine.getSnapshot().targetFps, 8);
   assert.ok(source.targetFpsHistory.includes(8));
+});
+
+test('InferenceEngine applies platform AI config ahead of driver presets', async () => {
+  const source = new SyntheticFrameAdapter('on_device', false);
+  const platform = new FakePlatformAdapter();
+  const engine = new InferenceEngine(source, platform);
+  const events: EmittedSafetyEvent[] = [];
+  const live: AiEngineConfig = {
+    ...RECOMMENDED_AI_ENGINE,
+    source: 'platform',
+    modules: { ...RECOMMENDED_AI_ENGINE.modules, drowsinessEnabled: false },
+    thresholds: { ...RECOMMENDED_AI_ENGINE.thresholds, earDrowsinessThreshold: 0.3 },
+  };
+
+  await engine.start(
+    DEFAULT_FLEET_POLICY_BOUNDS,
+    {
+      ...DEFAULT_DRIVER_PREFERENCES,
+      thresholds: { ...DEFAULT_DRIVER_PREFERENCES.thresholds, earThreshold: 0.16 },
+    },
+    { onAlert: (ev) => events.push(ev) },
+    undefined,
+    live,
+  );
+
+  assert.equal(engine.getResolvedThresholds().earThreshold, 0.3);
+  assert.equal(engine.getLiveEngineConfig()?.source, 'platform');
+
+  const t0 = calibrate(source, 1000);
+  source.pushFrame(obs(t0 + 2000, { ear: 0.05 }));
+  assert.equal(events.length, 0);
+
+  engine.applyPlatformConfig({
+    ...live,
+    modules: { ...live.modules, drowsinessEnabled: true },
+  });
+  source.pushFrame(obs(t0 + 2100, { ear: 0.22 }));
+  source.pushFrame(obs(t0 + 3600, { ear: 0.22 }));
+  assert.equal(events.some((ev) => ev.category === 'drowsiness'), true);
 });
 
 test('InferenceEngine reports honest sensor error with null safetyScore on corrupt frames, stale streams, and unbundled on_device mode', async () => {
