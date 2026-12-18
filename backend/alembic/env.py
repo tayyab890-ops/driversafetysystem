@@ -19,6 +19,7 @@ import backend.app.models.session  # noqa: F401
 import backend.app.models.alert  # noqa: F401
 import backend.app.models.telemetry  # noqa: F401
 import backend.app.models.refresh_token  # noqa: F401
+import backend.app.models.mobile_extensions  # noqa: F401
 
 config = context.config
 

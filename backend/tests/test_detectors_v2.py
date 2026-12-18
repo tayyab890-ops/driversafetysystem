@@ -96,8 +96,8 @@ print('[PASS] Return forward: immediate clearance, cooldown reset')
 dd2 = DistractionDetector()
 for i in range(20): dd2.evaluate(2.0, -3.0)
 for i in range(8):  st, dis, sv, na = dd2.evaluate(2.0, -25.0)  # pitch_dev = -25-(-3) = -22 < -18
-assert dis and st == 'PHONE / DOWNWARD GAZE', f'Expected PHONE / DOWNWARD GAZE, got {st}'
-print('[PASS] Downward gaze (8 frames): PHONE / DOWNWARD GAZE')
+assert dis and st == 'LOOKING DOWN', f'Expected LOOKING DOWN, got {st}'
+print('[PASS] Downward gaze (8 frames): LOOKING DOWN')
 
 print()
 print('=== ALL DETECTOR TESTS PASSED ===')

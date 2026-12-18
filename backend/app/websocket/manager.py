@@ -1,24 +1,24 @@
 """
 DriveGuard AI — WebSocket Connection Manager
-Manages live connections for monitoring, driver dashboard, and admin dashboard.
+Manages live connections for monitoring, driver dashboard, and multi-tenant admin dashboards.
 """
 import logging
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Tuple
 from fastapi import WebSocket
 
 logger = logging.getLogger("DriveGuardWS")
 
 
 class ConnectionManager:
-    """Manages WebSocket connections grouped by channel."""
+    """Manages WebSocket connections grouped by channel and organization tenant."""
 
     def __init__(self):
         # session_id -> list of websockets (monitoring)
         self.monitor_connections: Dict[str, List[WebSocket]] = {}
         # user_id -> list of websockets (driver dashboard)
         self.driver_connections: Dict[str, List[WebSocket]] = {}
-        # admin dashboard connections
-        self.admin_connections: List[WebSocket] = []
+        # (websocket, organization_id) for tenant-isolated admin dashboards
+        self.admin_connections: List[Tuple[WebSocket, Optional[str]]] = []
 
     async def connect_monitor(self, websocket: WebSocket, session_id: str):
         await websocket.accept()
@@ -34,10 +34,10 @@ class ConnectionManager:
         self.driver_connections[user_id].append(websocket)
         logger.info(f"Driver dashboard WS connected: user={user_id}")
 
-    async def connect_admin(self, websocket: WebSocket):
+    async def connect_admin(self, websocket: WebSocket, organization_id: Optional[str] = None):
         await websocket.accept()
-        self.admin_connections.append(websocket)
-        logger.info("Admin dashboard WS connected")
+        self.admin_connections.append((websocket, organization_id))
+        logger.info(f"Admin dashboard WS connected: org={organization_id}")
 
     def disconnect_monitor(self, websocket: WebSocket, session_id: str):
         if session_id in self.monitor_connections:
@@ -57,7 +57,9 @@ class ConnectionManager:
                 del self.driver_connections[user_id]
 
     def disconnect_admin(self, websocket: WebSocket):
-        self.admin_connections = [ws for ws in self.admin_connections if ws != websocket]
+        self.admin_connections = [
+            (ws, org_id) for (ws, org_id) in self.admin_connections if ws != websocket
+        ]
 
     async def broadcast_to_session(self, session_id: str, data: dict):
         """Send data to all WebSockets watching a monitoring session."""
@@ -81,10 +83,12 @@ class ConnectionManager:
         for ws in dead:
             self.disconnect_driver(ws, user_id)
 
-    async def broadcast_to_admins(self, data: dict):
-        """Send data to all admin dashboard WebSockets."""
+    async def broadcast_to_admins(self, data: dict, organization_id: Optional[str] = None):
+        """Send data strictly to admin dashboard WebSockets belonging to organization_id."""
         dead = []
-        for ws in self.admin_connections:
+        for ws, conn_org_id in list(self.admin_connections):
+            if organization_id and conn_org_id and conn_org_id != organization_id:
+                continue
             try:
                 await ws.send_json(data)
             except Exception:

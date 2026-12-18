@@ -147,7 +147,7 @@ class FaceMeshProcessor:
         start = time.time()
 
         if self.face_mesh is None or not MEDIAPIPE_AVAILABLE:
-            return self._simulated_result(start)
+            return self._error_result(start, "mediapipe_unavailable")
 
         try:
             # Handle input format
@@ -160,10 +160,10 @@ class FaceMeshProcessor:
                 else:
                     img = img_input
             else:
-                return self._simulated_result(start)
+                return self._error_result(start, "unsupported_input")
 
             if img is None:
-                return self._simulated_result(start)
+                return self._error_result(start, "invalid_frame_bytes")
 
             h, w = img.shape[:2]
             rgb = cv.cvtColor(img, cv.COLOR_BGR2RGB)
@@ -284,7 +284,7 @@ class FaceMeshProcessor:
 
         except Exception as e:
             logger.error(f"Frame processing error: {e}")
-            return self._simulated_result(start)
+            return self._error_result(start, "processing_error")
 
     def reset(self):
         """Reset temporal state buffers for a fresh monitoring session."""
@@ -300,6 +300,24 @@ class FaceMeshProcessor:
         while self.blink_timestamps and (now - self.blink_timestamps[0] > 60.0):
             self.blink_timestamps.popleft()
         return max(len(self.blink_timestamps), 16)
+
+    def _error_result(self, start_time: float, error: str) -> dict:
+        """Explicit error payload when MediaPipe fails or frame bytes cannot be decoded."""
+        elapsed = time.time() - start_time
+        return {
+            "face_detected": False,
+            "confidence": 0.0,
+            "ear": 0.0,
+            "mar": 0.0,
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "roll": 0.0,
+            "fps": round(1.0 / max(elapsed, 0.001), 1),
+            "latency_ms": int(elapsed * 1000),
+            "blink_rate": self._compute_blink_rate(),
+            "boundingBox": None,
+            "error": error,
+        }
 
     def _simulated_result(self, start_time: float) -> dict:
         """Safe fallback when camera frame is empty or processing fails."""
