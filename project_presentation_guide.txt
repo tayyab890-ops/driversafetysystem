@@ -1,0 +1,395 @@
+================================================================================
+DRIVEGUARD AI — COMPLETE PROJECT & PANEL PRESENTATION GUIDE
+(Frontend, Backend, Database & AI Models Breakdown)
+================================================================================
+
+Use this document to prepare and present the complete DriveGuard AI system
+in front of your FYP evaluation panel. Every technical detail below matches
+the actual implementation in the repository.
+
+
+--------------------------------------------------------------------------------
+1. PROJECT OVERVIEW & PROBLEM STATEMENT
+--------------------------------------------------------------------------------
+Project Name: DriveGuard AI — Intelligent Driver Safety Monitoring Platform
+Goal:
+  Monitor a driver in real time using an in-cabin webcam to detect:
+    1) Driver Drowsiness & Microsleep (via Eye Aspect Ratio / EAR & Mouth
+       Aspect Ratio / MAR for yawning)
+    2) Driver Distraction (looking down at phone/lap or turning head off-road
+       via 6-DOF Head Pose estimation: pitch, yaw, roll)
+    3) Face Absence / Obscured Profile (sustained loss of facial tracking)
+    4) In-Cabin Threat / Weapon Candidate Detection (via ONNX object detection
+       pipeline when weights are loaded, plus protocol test simulation)
+
+Why It Matters:
+  Instead of passive post-trip logs, DriveGuard AI acts as a real-time active
+  safety platform:
+    - Gives the driver immediate visual HUD feedback and continuous automotive-
+      style Web Audio warning alarms that stop automatically once the driver
+      reopens their eyes or looks back at the road.
+    - Streams live telemetry, driving sessions, and safety alerts to a central
+      Fleet Admin Dispatch Console over REST + WebSockets.
+
+
+--------------------------------------------------------------------------------
+2. COMPLETE TECHNOLOGY STACK
+--------------------------------------------------------------------------------
+A. Frontend (`frontend/`)
+  - Framework: Next.js 16.4.6 (App Router, React 19.3.0, TypeScript 5)
+  - Styling: Tailwind CSS v4 (`@tailwindcss/turbopack` 4.3.3) with custom
+    Light/Dark themes and 3D Claymorphism / Automotive Cockpit styling
+    (`frontend/app/globals.css`)
+  - Typography: Google Fonts via `next/font/google` (`Antonio` display font,
+    `Manrope` UI sans font, `JetBrains Mono` telemetry font)
+  - Icons: `lucide-react`
+  - Key Browser APIs Used:
+      * `navigator.mediaDevices` (`getUserMedia`, `enumerateDevices`,
+        `devicechange`) for multi-camera webcam management
+      * Native `WebSocket` API for real-time bi-directional frame streaming
+      * HTML5 Canvas / Video for frame capture (`WebcamPreview`)
+      * Web Audio API (`AudioContext`, `OscillatorNode`, `GainNode`,
+        `DynamicsCompressorNode`) for real-time synthesized cabin alarms
+
+B. Backend (`backend/`)
+  - Framework: FastAPI (>= 0.110.0) running on Uvicorn (`uvicorn[standard]`)
+  - Validation & Config: Pydantic v2 & `pydantic-settings`
+  - ORM & Migrations: SQLAlchemy 2.0 + Alembic (`alembic`)
+  - Database: PostgreSQL (`psycopg2-binary`) with SQLite (`driveguard.db`)
+    fallback in local development (`DATABASE_URL` in `.env` / `config.py`)
+  - Authentication: JWT Access Tokens (`HS256`, 15 min) + Refresh Tokens
+    stored in DB and HttpOnly cookies (`dg_refresh_token`, 7 days) +
+    origin/referer CSRF protection
+
+C. AI & Computer Vision (`backend/app/ai/`)
+  - Face Mesh & Landmarks: MediaPipe `0.10.14` (`mp.solutions.face_mesh.FaceMesh`,
+    468-point facial landmarks with `refine_landmarks=True`)
+  - Image & Geometry Processing: OpenCV (`opencv-contrib-python >= 4.10.0`)
+    + NumPy (`cv.imdecode`, `cv.cvtColor`, `cv.solvePnP`, `cv.RQDecomp3x3`)
+  - Threat Detection Loader: OpenCV DNN (`cv.dnn.readNetFromONNX`) scanning
+    `backend/pretrained_models/`
+
+
+--------------------------------------------------------------------------------
+3. FRONTEND ARCHITECTURE (`frontend/`)
+--------------------------------------------------------------------------------
+The frontend is divided into public pages, a Driver Cockpit portal, and a
+Fleet Admin Dispatch portal:
+
+1. Public & Auth Pages:
+   - `/` (`app/page.tsx`): Landing page explaining DriveGuard AI modules and
+     interactive overview.
+   - `/login` (`app/login/page.tsx`) & `/register` (`app/register/page.tsx`):
+     Role-aware login and driver registration (admin self-registration is
+     blocked at the backend for security).
+
+2. Driver Portal (`app/driver/`):
+   - Protected by `DriverLayout` (`app/driver/layout.tsx`) checking `useAuth()`.
+   - Navigation: `DriverSidebar` (collapsible desktop sidebar + slide-over
+     hamburger mobile drawer via `mobileNavContext.tsx`).
+   - Pages:
+       * `/driver` (`app/driver/page.tsx`): Driver overview, Composite Safety
+         Score gauge, shift stats, analytics charts, recent events & sessions.
+       * `/driver/monitor` (`app/driver/monitor/page.tsx`): Live Cockpit —
+         the core real-time AI monitoring page.
+       * `/driver/sessions`: Driving session history.
+       * `/driver/reports`: Safety reports & CSV export (`lib/csvExport.ts`).
+       * `/driver/alerts`: Driver alert history & acknowledgements.
+       * `/driver/settings`: Driver preferences and profile settings.
+
+3. Admin Portal (`app/admin/`):
+   - Protected by `AdminLayout` (`app/admin/layout.tsx`).
+   - Navigation: `AdminSidebar` (desktop sticky sidebar + mobile drawer).
+   - Pages:
+       * `/admin`: Fleet Overview (enrolled drivers, active feeds, alerts
+         today, drowsiness/distraction/violation cards, live fleet session
+         table, trend chart, and priority alerts stream).
+       * `/admin/monitoring`: Live multi-driver fleet monitoring view.
+       * `/admin/drivers`: Driver directory & creating/managing driver accounts.
+       * `/admin/alerts`: Fleet-wide alert operations and acknowledgement.
+       * `/admin/analytics`, `/admin/sessions`, `/admin/health`,
+         `/admin/models`, `/admin/settings`.
+
+4. Key Frontend Subsystems:
+   - Centralized REST Client (`frontend/lib/api.ts`):
+     Attaches JWT `Authorization` headers, handles token refresh via
+     `/api/auth/refresh` (with HttpOnly cookies), and provides typed methods
+     for auth, sessions, alerts, driver dashboard, and admin dashboard.
+   - Multi-Camera Manager (`frontend/lib/useCameraManager.ts` +
+     `components/monitoring/CameraControls.tsx` + `WebcamPreview.tsx`):
+       * Uses `navigator.mediaDevices.enumerateDevices()` and device IDs (no
+         hardcoded camera indices 0/1).
+       * Classifies built-in laptop cameras vs. external USB webcams (e.g.,
+         AR WCA08).
+       * Listens to `devicechange` events so plugging in a USB webcam updates
+         the list automatically without page refresh.
+       * Hot-switches streams cleanly on user selection without duplicate streams.
+       * Automatically falls back to the built-in laptop camera if an external
+         USB webcam is disconnected mid-session.
+   - Real-Time Web Audio Alert Engine (`frontend/lib/audioAlerts.ts`):
+       * Synthesizes ISO/SAE-inspired automotive warning tones using Web Audio API
+         oscillators + `DynamicsCompressorNode` brickwall limiter (prevents
+         distortion/clipping).
+       * Unlocked synchronously on clicking "Start Monitoring" to satisfy browser
+         autoplay policies.
+       * Priority hierarchy: Drowsiness/Microsleep (Critical, Priority 3) >
+         Distraction (Warning, Priority 2) > Caution (Priority 1).
+       * Plays continuous loops while danger persists and stops immediately when
+         the backend confirms recovery (`alert_cleared` or normal metrics) or
+         when acknowledged.
+
+
+--------------------------------------------------------------------------------
+4. BACKEND ARCHITECTURE (`backend/`)
+--------------------------------------------------------------------------------
+Entrypoint: `backend/app/main.py` (can also be launched from `backend/main.py`).
+
+1. Startup (`lifespan` in `backend/app/main.py`):
+   - Registers SQLAlchemy models (`User`, `DrivingSession`, `SafetyAlert`,
+     `TelemetryRecord`, `RefreshToken`).
+   - Runs `Base.metadata.create_all(bind=engine)` to ensure tables exist.
+   - Configures CORS for `http://localhost:3000`, `http://127.0.0.1:3000`,
+     `http://localhost:3001`.
+   - Mounts REST routers under `/api` and 3 WebSocket routes.
+
+2. REST API Routers (`backend/app/api/routes/`):
+   - `/api/auth` (`auth.py`):
+       * `POST /register` — Registers driver accounts only (`role == "admin"`
+         returns 403 Forbidden).
+       * `POST /login` — Verifies credentials, issues 15-min JWT access token
+         and 7-day HttpOnly refresh cookie (`dg_refresh_token`).
+       * `POST /refresh` — Validates refresh token + CSRF check (`verify_csrf`)
+         and rotates/issues new access token.
+       * `POST /logout` — Revokes refresh token and clears cookie.
+       * `GET /me` — Returns authenticated user profile.
+   - `/api/sessions` (`sessions.py`):
+       * `POST /start` — Starts a new `DrivingSession` (or reconnects to an
+         active session started within the last 10 minutes) and returns
+         `sessionId`.
+       * `POST /{session_id}/stop` — Finalizes session, computes duration, and
+         recounts alerts.
+   - `/api/driver` (`driver.py`):
+       * Supplies driver dashboard metrics, weekly safety trends, hourly focus,
+         alertness breakdown, sessions, and alerts.
+   - `/api/admin` (`admin.py`):
+       * Protected by `require_admin`. Supplies fleet statistics, active
+         sessions, fleet alert trends, priority alerts, and driver management
+         (e.g., creating driver accounts).
+   - `/api/alerts` (`alerts.py`):
+       * `GET /` — Paginated, filterable alert list (drivers see only their own;
+         admins see all).
+       * `GET /{alert_id}` & acknowledgement endpoint.
+
+3. Database Schema (`backend/app/models/`):
+   - `users` (`user.py`): `id` (`USR-...`), `name`, `email`, `hashed_password`,
+     `role` (`driver`/`admin`), `vehicle_id`, `is_active`, timestamps.
+   - `driving_sessions` (`session.py`): `id` (`SES-...`), `driver_id` (FK),
+     `vehicle`, `start_time`, `end_time`, `duration_minutes`, `status`,
+     `safety_score`, `miles_monitored`, `alert_count`, `critical_alerts`.
+   - `safety_alerts` (`alert.py`): `id` (`ALT-...`), `session_id` (FK),
+     `driver_id` (FK), `category` (`drowsiness`, `distraction`, `weapon`,
+     `face_absent`, `system`), `title`, `description`, `severity`,
+     `confidence`, `acknowledged`, `ear_value`, `yaw_angle`, `pitch_angle`,
+     `object_class`, `timestamp`.
+   - `telemetry_records` (`telemetry.py`): `id`, `session_id` (FK), `fps`,
+     `latency_ms`, `face_detected`, `face_confidence`, `ear`, `mar`,
+     `head_yaw`, `head_pitch`, `head_roll`, `safety_score`, `timestamp`.
+   - `refresh_tokens` (`refresh_token.py`): Stores hashed refresh tokens for
+     revocation/rotation.
+
+4. WebSocket Channels (`backend/app/websocket/`):
+   - `ConnectionManager` (`manager.py`) tracks three channel groups:
+       * `monitor_connections[session_id]`
+       * `driver_connections[user_id]`
+       * `admin_connections`
+   - Endpoints:
+       * `/ws/monitor/{session_id}` — Receives webcam frames, runs AI inference,
+         persists alerts & telemetry, returns metrics + alert events.
+       * `/ws/dashboard/driver/{user_id}` — Pushes real-time alerts to the
+         driver's dashboard.
+       * `/ws/dashboard/admin` — Pushes real-time alerts across the fleet to
+         connected admin consoles.
+
+
+--------------------------------------------------------------------------------
+5. AI MODELS & HOW THEY WORK (`backend/app/ai/`)
+--------------------------------------------------------------------------------
+Inside `monitoring_websocket` (`backend/app/websocket/monitoring.py`), each live
+session creates isolated instances of 4 AI classes so calibration never leaks
+between different drivers or sessions:
+
+Model 1: Face Mesh & Geometry Extractor (`FaceMeshProcessor`)
+  File: `backend/app/ai/face_detection/processor.py`
+  How it works:
+    - Decodes base64 JPEG bytes from the frontend via `cv.imdecode` and
+      converts BGR -> RGB.
+    - Runs MediaPipe `FaceMesh(static_image_mode=False, max_num_faces=1,
+      refine_landmarks=True, min_detection_confidence=0.5,
+      min_tracking_confidence=0.5)` to extract 468+ 3D facial landmarks.
+    - Eye Aspect Ratio (EAR):
+      Uses 8 landmarks per eye (`LEFT_EYE_POINTS`, `RIGHT_EYE_POINTS`) with
+      apex weighting (`(v_in + 2*v_mid + v_out) / (4*horizontal)`) and 3-frame
+      rolling median smoothing to reduce lighting/sensor jitter.
+      Also tracks blink count per minute (closed < 0.16, reopened >= 0.22).
+    - Mouth Aspect Ratio (MAR):
+      Measures vertical lip distance (landmarks 13 & 14) divided by horizontal
+      mouth width (landmarks 78 & 308) to detect yawning (`mar > 0.55`).
+    - 6-DOF Head Pose (`pitch`, `yaw`, `roll`):
+      Maps 6 facial points (nose tip, chin, eye corners, mouth corners) against
+      a 3D face model (`MODEL_POINTS`) using `cv.solvePnP` + `cv.RQDecomp3x3`,
+      smoothed with a 3-frame rolling median.
+    - Fallback: If MediaPipe is unavailable in a non-CV environment, returns
+      a structured simulated fallback so the API stays testable.
+
+Model 2: Drowsiness & Microsleep Detector (`DrowsinessDetector`)
+  File: `backend/app/ai/drowsiness/detector.py`
+  How it works:
+    - Adaptive Calibration: Over the first 15 open-eye frames (`ear >= 0.17`),
+      computes median `baseline_ear` and sets a personalized dynamic threshold:
+      `ear_threshold = clamp(baseline_ear * 0.62, 0.140, 0.190)`
+      (default threshold from config: `0.180`).
+    - Slow Drift Tracking: Gently adapts to cabin lighting changes when eyes
+      are clearly open.
+    - Temporal Filtering (prevents false alarms from normal blinking):
+        * 1–4 frames below threshold  -> Normal blink (`ATTENTION NORMAL`, no alert)
+        * 5–14 frames below threshold -> `EYES CLOSING` (visual indicator only)
+        * >= 15 frames below threshold -> `DROWSINESS DETECTED` (`high` severity,
+          continuous audio alert)
+        * >= 25 frames below threshold -> `MICROSLEEP WARNING` (`critical`
+          severity, critical continuous audio alert)
+    - Instant Clearance: As soon as `ear >= ear_threshold`, the low-frame
+      counter resets to `0`, `alert_active` clears, and backend sends
+      `alert_cleared` so the audio alarm stops immediately.
+    - DB De-duplication: `is_drowsy` stays `True` every frame for continuous
+      audio, while `is_new_alert` fires `True` only once per episode (with
+      cooldown reset upon eye reopening) so the database is not flooded.
+
+Model 3: Head Pose & Distraction Detector (`DistractionDetector`)
+  File: `backend/app/ai/distraction/detector.py`
+  How it works:
+    - Adaptive Neutral Calibration: Captures 15 natural forward-facing samples
+      (`|yaw| < 20°`, `-25° < pitch < 20°`) to establish `neutral_yaw` and
+      `neutral_pitch` (compensating for different webcam mounting angles).
+    - Deviation Thresholds:
+        * Downward gaze (phone/lap): `pitch - neutral_pitch < -18.0°`
+        * Off-road horizontal gaze: `|yaw - neutral_yaw| > 22.0°`
+    - Temporal Persistence:
+        * < 8 consecutive frames  -> `GLANCING DOWN` / `GLANCING ASIDE` (no alarm)
+        * >= 8 consecutive frames -> `PHONE / DOWNWARD GAZE` (`high`) or
+          `HEAD TURNED / OFF-ROAD` (`medium`), continuous alarm active
+    - Instant Clearance: Returns to `FOCUSED ON ROAD` and resets counter/alarm
+      immediately when the driver looks back forward.
+
+Model 4: Threat / Weapon Detection (`ThreatDetector`)
+  File: `backend/app/ai/threat_detection/detector.py`
+  How it works:
+    - Searches `backend/pretrained_models/` for `.onnx`, `.pb`, `.tflite`, or
+      `.pt` weights; loads `.onnx` models via `cv.dnn.readNetFromONNX`.
+    - Honest Capability Reporting: If no pretrained weights are placed in
+      `backend/pretrained_models/`, it sets `available = False` and returns
+      `"CABIN CLEAR"` instead of fabricating random weapon detections.
+    - Also supports an explicit `simulate_scenario == "weapon_alert"` mode for
+      demonstrating and testing the critical dispatch protocol in demos.
+
+Composite Safety Score (`backend/app/services/safety_score.py`):
+  - Starts at `100` and deducts weighted penalties for low EAR (up to 45 pts),
+    downward pitch (< -20°) and off-road yaw (|yaw| > 25°), and yawning
+    (`MAR > 0.55`, -15 pts), clamped between `40` and `100`.
+  - Maps to safety states:
+    `>= 88` (`normal`), `>= 72` (`caution`), `>= 55` (`warning`), `< 55` (`critical`).
+
+
+--------------------------------------------------------------------------------
+6. END-TO-END LIVE FLOW (WHAT HAPPENS IN 1 SECOND)
+--------------------------------------------------------------------------------
+1. Driver logs in (`POST /api/auth/login`) -> receives JWT access token +
+   HttpOnly refresh cookie.
+2. Driver opens `/driver/monitor` -> `useCameraManager` detects built-in and
+   external USB webcams via `enumerateDevices()` and starts live preview.
+3. Driver clicks **Start Monitoring**:
+   - Browser unlocks Web Audio API (`audioAlerts.ensureAudioContext()`).
+   - Frontend calls `POST /api/sessions/start` -> backend creates active
+     `DrivingSession` in DB and returns `sessionId`.
+   - Frontend opens `ws://localhost:8000/ws/monitor/{sessionId}?token=...`.
+4. Continuous Frame Loop:
+   - `WebcamPreview` captures JPEG frames and sends base64 strings over the
+     WebSocket (`{"frame": "...", "scenario": "..."}`).
+   - Backend decodes bytes -> `FaceMeshProcessor` extracts EAR, MAR, Yaw,
+     Pitch, Roll, Bounding Box -> passes values to `DrowsinessDetector` &
+     `DistractionDetector`, and passes image bytes to `ThreatDetector`.
+   - Backend calculates `safetyScore`, emits `metrics` JSON back to frontend.
+   - If a prolonged alert episode starts (or face is absent > 25 frames),
+     backend writes 1 `SafetyAlert` row to DB, updates `DrivingSession`, and
+     broadcasts `alert_created` to the driver AND all connected Admin consoles.
+   - Every 15 frames, backend logs a `TelemetryRecord` snapshot to DB.
+5. Driver UI & Audio Reaction:
+   - HUD updates live EAR gauge, Head Pose indicator, bounding box overlay,
+     FPS, and latency.
+   - If drowsy or distracted, `audioAlerts` plays a loud continuous alarm until
+     the condition clears (`alert_cleared` / normal metrics) or user clicks Stop
+     / Acknowledge.
+6. Driver clicks **Stop Monitoring**:
+   - Closes WebSocket, stops audio alerts, and calls
+     `POST /api/sessions/{sessionId}/stop` to save final duration & alert totals.
+
+
+--------------------------------------------------------------------------------
+7. SUGGESTED PRESENTATION DIVISION FOR YOUR TEAM (3-4 MEMBERS)
+--------------------------------------------------------------------------------
+- Speaker 1 — Introduction, Problem & Architecture:
+  Explain the real-world need (fatigue/distraction accidents), system goals,
+  and full-stack architecture (Next.js frontend <-> FastAPI REST/WebSocket
+  backend <-> SQLAlchemy DB + AI pipeline).
+
+- Speaker 2 — Frontend, UI/UX, Camera & Audio Engineering:
+  Showcase Light/Dark 3D Claymorphism UI, Driver vs. Admin portals, responsive
+  mobile drawer, `useCameraManager` (hot-switching & USB fallback without
+  hardcoded indexes), and Web Audio API priority alarm system.
+
+- Speaker 3 — Backend, Security & Database Design:
+  Walk through FastAPI routes, JWT + HttpOnly refresh cookie + CSRF security,
+  role-based access (driver vs. admin), SQLAlchemy schema (`users`,
+  `driving_sessions`, `safety_alerts`, `telemetry_records`), and WebSocket
+  channel broadcasting (`ConnectionManager`).
+
+- Speaker 4 — AI & Computer Vision Pipeline (Live Demo Lead):
+  Explain MediaPipe 468-point Face Mesh, 8-point apex-weighted EAR, MAR,
+  6-DOF Head Pose (`solvePnP`), adaptive per-driver baseline calibration,
+  blink rejection vs. microsleep persistence, and honest ONNX threat detection,
+  followed by a live webcam demonstration.
+
+
+--------------------------------------------------------------------------------
+8. COMMON PANEL QUESTIONS & READY ANSWERS
+--------------------------------------------------------------------------------
+Q1: Why doesn't normal eye blinking trigger a false drowsiness alarm?
+A: `DrowsinessDetector` requires 15 consecutive low-EAR frames (~1.1s) for
+   `DROWSINESS DETECTED` and 25 frames for `MICROSLEEP WARNING`. Normal blinks
+   last only 1–4 frames and never trigger an alarm. Plus, we apply 3-frame
+   median smoothing to EAR to eliminate camera jitter.
+
+Q2: What if different drivers have different eye shapes or camera angles?
+A: Both detectors perform automatic per-session calibration over the first 15
+   valid frames. `DrowsinessDetector` computes the driver's personal open-eye
+   EAR baseline and sets `ear_threshold = clamp(baseline * 0.62, 0.140, 0.190)`.
+   `DistractionDetector` learns `neutral_yaw` and `neutral_pitch` so dashboard
+   or laptop camera tilt doesn't cause false distraction warnings.
+
+Q3: How do you handle database load during high-FPS video streaming?
+A: We do NOT write every frame to the database. Telemetry snapshots are
+   throttled to every 15 frames, and alerts use an episode lock
+   (`new_alert_fired`) so a sustained 5-second drowsiness event creates only
+   one `SafetyAlert` row instead of 75 duplicate database rows.
+
+Q4: How do you handle multiple webcams or a USB camera getting unplugged?
+A: `useCameraManager` uses `navigator.mediaDevices.enumerateDevices()`,
+   device IDs (never hardcoded indexes 0/1), and browser `devicechange` events.
+   If an external USB webcam disconnects while monitoring, it automatically
+   falls back to the built-in webcam without crashing the AI stream.
+
+Q5: What happens if a browser blocks alert audio?
+A: Modern browsers require a user gesture before playing audio. When the driver
+   clicks "Start Monitoring", `audioAlerts.ensureAudioContext()` synchronously
+   initializes/resumes the Web Audio `AudioContext`, ensuring alarms always play
+   loudly and reliably during the trip.
+================================================================================

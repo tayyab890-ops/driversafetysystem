@@ -1,0 +1,182 @@
+================================================================================
+DRIVEGUARD AI — SHORT TECHNICAL & IMPLEMENTATION SUMMARY
+================================================================================
+
+1. TECHNOLOGY STACK (LANGUAGES, FRAMEWORKS, TOOLS)
+--------------------------------------------------
+- Languages:
+  * Python 3.12 (Backend API, WebSockets, AI/CV inference)
+  * TypeScript / JavaScript (Mobile App & Web App)
+  * SQL (PostgreSQL / SQLite via SQLAlchemy ORM)
+- Frameworks & Libraries:
+  * Backend: FastAPI, Uvicorn (ASGI), Pydantic v2, SQLAlchemy 2.0, Alembic
+  * Mobile App (`mobile-app/driver-safety/`): React Native 0.88, Expo SDK 58,
+    Expo Router, Expo Camera, Expo Speech, Expo Haptics, Expo Audio, Expo SQLite
+  * Web App (`web-app/`): Next.js 16.4.6 (App Router), React 19, Tailwind CSS v4,
+    Lucide Icons
+  * AI / Computer Vision: MediaPipe 0.10.21 (Face Mesh), OpenCV 4.11
+    (`opencv-contrib-python`), Ultralytics YOLOv8 (`ultralytics` + PyTorch), NumPy
+- Tools:
+  * Git & GitHub, npm, Python venv, Alembic migrations, Swagger/OpenAPI (`/docs`),
+    Expo Go / Android Emulator, Prisma PostgreSQL (cloud DB)
+
+
+2. DEVELOPMENT ENVIRONMENT SETUP
+--------------------------------
+- Prerequisites: Python 3.12 (required for MediaPipe/NumPy<2 wheels), Node.js 20+,
+  Expo Go or Android/iOS emulator.
+- Backend Setup:
+  1) Create Python 3.12 virtual environment: `python -m venv backend/venv`
+  2) Install dependencies: `pip install -r backend/requirements.txt`
+  3) Configure `backend/.env` (`DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, SMTP).
+  4) Run from repo root: `npm run dev:backend` (runs Uvicorn on port 8000).
+- Mobile App Setup (`mobile-app/driver-safety/`):
+  1) Copy `.env.example` to `.env` (set `EXPO_PUBLIC_API_URL`,
+     `EXPO_PUBLIC_BACKEND_MODE=fastapi`, `EXPO_PUBLIC_INFERENCE_MODE=server`).
+  2) Run `npm install` then `npx expo start`.
+- Web App Setup (`web-app/`):
+  1) Copy `.env.example` to `.env` (set `NEXT_PUBLIC_API_URL=http://localhost:8000`).
+  2) Run `npm install` then `npm run dev` (runs on port 3000).
+
+
+3. SYSTEM MODULES AND COMPONENTS
+--------------------------------
+- Mobile App (`mobile-app/driver-safety/`):
+  * Primary user client for Personal Drivers (Home, Drive Mode, History, Settings)
+    and Fleet Managers (Overview, Live Fleet, Alerts triage, Fleet Management).
+  * Captures live cabin camera frames and streams them to FastAPI over WebSocket,
+    delivering real-time voice/audio/haptic alerts.
+- Web App (`web-app/`):
+  * Public marketing & legal website (Home, Pricing, About, Contact, Terms, Privacy).
+  * Isolated Platform Superadmin Console (`/superadmin`) for managing organizations,
+    users, billing, audit logs, system health, and live AI Engine config (`AiLiveLab`).
+- Backend (`backend/app/`):
+  * Auth & Security (`auth.py`, `superadmin_auth.py`, `security.py`, `permissions.py`):
+    JWT access tokens, HttpOnly refresh cookies, OTP verification, role isolation.
+  * AI Pipeline (`backend/app/ai/`):
+    - `face_detection/processor.py`: 468-point MediaPipe Face Mesh (EAR, MAR, 6-DOF pose).
+    - `drowsiness/detector.py`: Adaptive EAR baseline calibration, blink rejection,
+      drowsiness & microsleep detection.
+    - `distraction/detector.py`: Calibrated neutral yaw/pitch deviation (`LOOKING DOWN` /
+      `HEAD TURNED / OFF-ROAD`).
+    - `phone_detection/detector.py`: YOLOv8n cell-phone object detection (`PHONE_DETECTED`,
+      `ON_CALL`, `TEXTING`).
+    - `threat_detection/detector.py`: YOLOv8n weapon/threat candidate detection.
+    - `engine_config.py`: Dynamic runtime AI thresholds managed by Superadmin.
+  * Real-Time Communication (`backend/app/websocket/`):
+    - `monitoring.py` (`/ws/monitor/{session_id}`): Live frame inference & alert streaming.
+    - `ai_lab.py`: Superadmin live AI testing WebSocket.
+    - `manager.py`: Broadcasts live alerts to driver and fleet admin dashboards.
+
+
+4. DATABASE IMPLEMENTATION
+--------------------------
+- Engine: PostgreSQL in production/cloud (`psycopg2-binary`, Prisma Postgres URL
+  normalized to `postgresql+psycopg2://`), with SQLite (`driveguard.db`) fallback
+  for local development.
+- ORM & Migrations: SQLAlchemy 2.0 declarative models managed with Alembic
+  (`backend/alembic/versions/`).
+- Core Tables (`backend/app/models/`):
+  * `organizations`, `users`, `vehicles`, `refresh_tokens`
+  * `driving_sessions` (trip status, duration, safety score, alert counts)
+  * `safety_alerts` (category, severity, confidence, EAR/yaw/pitch, object class,
+    acknowledgement status)
+  * `telemetry_records` (throttled every 15 frames: FPS, latency, EAR, MAR, head pose)
+  * Mobile extensions: `consent_records`, `driver_preferences`, `device_push_tokens`,
+    `password_reset_codes`, `plan_entitlements`, `billing_invoices`
+  * Superadmin isolation: `super_admins`, `super_admin_refresh_tokens`,
+    `platform_settings`, `audit_logs`
+
+
+5. APIS AND EXTERNAL INTEGRATIONS
+---------------------------------
+- Internal REST APIs (`/api/*`):
+  * `/api/auth` (register, login, refresh, logout, OTP, profile)
+  * `/api/sessions` (start/stop driving sessions)
+  * `/api/driver`, `/api/admin`, `/api/alerts`, `/api/billing`, `/api/public/contact`
+  * `/api/superadmin` & `/api/superadmin/auth` (platform operations)
+- Real-Time WebSocket APIs:
+  * `/ws/monitor/{session_id}`, `/ws/dashboard/driver/{user_id}`,
+    `/ws/dashboard/admin`, and Superadmin AI Lab WebSocket.
+- External Integrations:
+  * SMTP Email Service (`backend/app/services/email.py` — Gmail/Mailtrap TLS) for
+    OTP codes, password resets, and contact form notifications.
+  * Prisma Cloud PostgreSQL (`db.prisma.io`) for hosted database storage.
+  * Hugging Face / Ultralytics pretrained model weights (`yolov8n.pt`,
+    `weapon_yolov8n.pt`).
+  * Expo Push / Device Services (camera, haptics, speech, secure store).
+
+
+6. DATASET SELECTION AND PREPROCESSING
+--------------------------------------
+- Pretrained Model Datasets:
+  * Facial Landmarks: MediaPipe Face Mesh pretrained on large-scale 2D/3D annotated
+    facial landmark datasets (468+ refined landmarks including iris/eyelid contours).
+  * Phone Detection: MS COCO dataset (`cell phone` class in YOLOv8n).
+  * Weapon / Threat Detection: Pretrained threat dataset from Hugging Face
+    (`Subh775/Threat-Detection-YOLOv8n`) covering 4 classes: `Gun`, `knife`,
+    `grenade`, `explosion`.
+- Runtime Frame Preprocessing:
+  * Client captures cabin camera frames as base64-encoded JPEG strings.
+  * Backend strips data-URL headers, decodes JPEG bytes via `cv.imdecode`, and
+    converts BGR -> RGB for MediaPipe inference.
+  * YOLO models resize input frames to 640x640 (`imgsz=640`) internally.
+  * Temporal smoothing: 3-frame rolling median filters applied to EAR and 6-DOF
+    head pose angles to suppress lighting and sensor jitter.
+  * Per-driver online calibration: First 15 open-eye / forward-facing frames
+    calibrate personal `baseline_ear`, `neutral_yaw`, and `neutral_pitch`.
+
+
+7. MODEL SELECTION AND TRAINING
+-------------------------------
+- Strategy: Transfer learning / pretrained lightweight edge-friendly models
+  selected for real-time multi-model CPU/edge inference without heavy GPU load:
+  1) MediaPipe Face Mesh (`refine_landmarks=True`) + OpenCV `solvePnP` /
+     `RQDecomp3x3`: Selected for high-FPS 468-point landmark tracking, accurate
+     8-point apex-weighted EAR, MAR (yawning), and 6-DOF head pose estimation.
+  2) YOLOv8n (Nano, ~3M params) for Phone Detection: Fast real-time detection of
+     the COCO `cell phone` class, paired with rule-based spatial/temporal logic
+     to distinguish `ON_CALL` (near face/ear), `TEXTING` (lower frame), and
+     `PHONE_DETECTED`.
+  3) YOLOv8n Threat Model (`weapon_yolov8n.pt` / `weights/best.pt` from
+     `Subh775/Threat-Detection-YOLOv8n`): Dedicated nano threat detector chosen
+     so it runs concurrently with MediaPipe and Phone YOLO.
+- No fake/simulated weapon alerts: real model inference only, with every hit
+  flagged as an unconfirmed candidate (`requiresVerification: true`).
+
+
+8. MODEL EVALUATIONS
+--------------------
+- Weapon Model Published Benchmark (`Subh775/Threat-Detection-YOLOv8n`):
+  * Overall Validation mAP@50: ~81%
+  * Gun Class Test mAP@50: ~93%
+  * Operational Gate: Confidence >= 0.60 sustained for ~0.9s (8 frames) to
+    minimize false positives under cabin lighting/occlusion.
+- Phone Detection Evaluation & Gating:
+  * Confidence >= 0.45 sustained for >= 1.0s visible; head-down alone never
+    triggers a phone alert (classified separately as `LOOKING DOWN`).
+- Drowsiness & Distraction Validation:
+  * Automated backend test suites (`backend/tests/test_drowsiness_calibration.py`,
+    `test_distraction_calibration.py`, `test_detectors_v2.py`,
+    `test_ai_engine_config.py`, `test_realtime_monitoring.py`).
+  * Normal blinks (1–4 low-EAR frames) rejected; drowsiness confirmed at >= 15
+    frames (~1.1s) and microsleep at >= 25 frames (~1.8s).
+  * Distraction confirmed at >= 8 consecutive frames (`pitch_dev < -18 deg` or
+    `|yaw_dev| > 22 deg`) with instant clearance upon forward gaze recovery.
+  * Live real-time webcam testing via Driver Cockpit & Superadmin `AiLiveLab`
+    tracking FPS, latency (ms), and false-positive rejection.
+
+
+9. MODEL DEPLOYMENT
+-------------------
+- Serving Framework: **FastAPI** (Python ASGI) served via **Uvicorn**
+  (`uvicorn backend.app.main:app --host 0.0.0.0 --port 8000`).
+- Architecture Choice (Why FastAPI over Flask / TF Serving):
+  * Native async WebSocket support (`/ws/monitor/{session_id}`) enables low-latency
+    bi-directional frame streaming and instant alert broadcasting.
+  * Runs MediaPipe, OpenCV, and Ultralytics PyTorch/YOLO models directly in-process
+    with session-isolated state per driver, avoiding extra serialization hops.
+  * Automatic OpenAPI/Swagger documentation (`/docs`) and Pydantic validation.
+  * Hot-configurable AI thresholds via Superadmin `PlatformSettings` / `engine_config.py`
+    without restarting the server.
+================================================================================

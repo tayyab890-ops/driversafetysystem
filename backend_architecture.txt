@@ -1,0 +1,105 @@
+DriveGuard AI — Backend Working & AI Model Integration Guide
+==============================================================
+
+1. Overview
+-----------
+The DriveGuard AI backend is built with FastAPI (`backend/app/main.py`) and
+manages three main responsibilities:
+  a) REST API endpoints (`/api/auth`, `/api/driver`, `/api/admin`,
+     `/api/sessions`, `/api/alerts`) with JWT authentication + refresh tokens.
+  b) Real-time WebSocket channels (`/ws/monitor/{session_id}`,
+     `/ws/dashboard/driver/{user_id}`, `/ws/dashboard/admin`) managed by
+     `ConnectionManager` (`backend/app/websocket/manager.py`).
+  c) Real-time Computer Vision & AI inference pipeline for webcam frames,
+     persisting telemetry and safety alerts to the SQL database via SQLAlchemy
+     (`backend/app/database/connection.py`).
+
+
+2. How the Backend Works
+------------------------
+1. Application Startup (`backend/app/main.py`):
+   - Initializes the FastAPI app, enables CORS for the frontend origins, and
+     runs `Base.metadata.create_all(bind=engine)` on startup to ensure tables
+     exist (`User`, `DrivingSession`, `SafetyAlert`, `TelemetryRecord`,
+     `RefreshToken`).
+   - Mounts REST routers under `/api` and exposes `/health` and `/`.
+
+2. Authentication & Session Lifecycle:
+   - Drivers and admins authenticate via `/api/auth/login` or `/api/auth/register`
+     (public admin registration is blocked; admins are seeded).
+   - Access tokens (JWT, 15 min) and HttpOnly refresh cookies (`dg_refresh_token`,
+     7 days) protect REST routes and validate WebSocket session ownership.
+   - Before live monitoring starts, the frontend calls `POST /api/sessions/start`
+     to create (or resume) an active `DrivingSession` and obtain a `sessionId`.
+     Stopping monitoring calls `POST /api/sessions/{session_id}/stop`.
+
+3. Database Persistence & Dashboards:
+   - During monitoring, new alert episodes write a `SafetyAlert` row and update
+     the session's `alert_count`, `critical_alerts`, `safety_score`, and `status`.
+   - Every 15 processed frames, a `TelemetryRecord` snapshot (FPS, latency, EAR,
+     MAR, yaw, pitch, roll, safety score) is saved.
+   - Driver (`/api/driver/*`) and Admin (`/api/admin/*`) REST routes query these
+     stored records, while `ws_manager` broadcasts live `alert_created` events
+     to connected driver and admin dashboard WebSockets.
+
+
+3. How the AI Models Connect to the Backend
+-------------------------------------------
+The AI models are Python classes inside `backend/app/ai/` and are directly
+instantiated inside the monitoring WebSocket handler
+(`backend/app/websocket/monitoring.py` -> `monitoring_websocket`).
+
+When a client connects to `/ws/monitor/{session_id}`, the backend creates
+session-isolated instances so each driving session has clean calibration state:
+  - `FaceMeshProcessor`   (`backend/app/ai/face_detection/processor.py`)
+  - `DrowsinessDetector`  (`backend/app/ai/drowsiness/detector.py`)
+  - `DistractionDetector` (`backend/app/ai/distraction/detector.py`)
+  - `ThreatDetector`      (`backend/app/ai/threat_detection/detector.py`)
+
+Step-by-step frame pipeline inside `monitoring_websocket`:
+  Step 1 — Frame Reception & Decoding:
+    - The frontend sends JSON over WebSocket: `{"frame": "<base64 JPEG>", "scenario": "normal"}`.
+    - The backend strips any data-URL prefix, base64-decodes the JPEG bytes,
+      and passes `img_bytes` to `face_processor.process_frame(img_bytes)`.
+
+  Step 2 — Facial Landmark & Pose Model (`FaceMeshProcessor`):
+    - Uses OpenCV (`cv.imdecode`) and MediaPipe 468-point Face Mesh
+      (`mp.solutions.face_mesh.FaceMesh` with `refine_landmarks=True`).
+    - Computes:
+        * EAR (Eye Aspect Ratio) from 8 landmarks per eye (with 3-frame median smoothing).
+        * MAR (Mouth Aspect Ratio) from lip landmarks (`13`, `14`, `78`, `308`).
+        * Head Pose (`pitch`, `yaw`, `roll` in degrees) via OpenCV `cv.solvePnP`
+          and `cv.RQDecomp3x3` on 6 facial anchor points (`MODEL_POINTS`).
+        * Face bounding box, confidence, blink rate, FPS, and latency.
+
+  Step 3 — Behavioral Evaluators (Connected to `FaceMeshProcessor` outputs):
+    - `drowsiness_detector.evaluate(ear, mar)`:
+        * Calibrates the driver's open-eye `baseline_ear` over the first 15
+          open frames and sets a dynamic `ear_threshold` (clamped 0.140–0.190;
+          default 0.180 from `settings.EAR_DROWSINESS_THRESHOLD`).
+        * Ignores normal blinks (1–4 frames), flags `"DROWSINESS DETECTED"` at
+          >= 15 low-EAR frames, `"MICROSLEEP WARNING"` at >= 25 frames, and
+          resets immediately when eyes reopen (`ear >= ear_threshold`).
+    - `distraction_detector.evaluate(yaw, pitch)`:
+        * Calibrates neutral forward-facing `neutral_yaw` and `neutral_pitch`
+          over 15 forward samples.
+        * Triggers `"PHONE / DOWNWARD GAZE"` (`pitch_dev < -18.0°`) or
+          `"HEAD TURNED / OFF-ROAD"` (`|yaw_dev| > 22.0°`) after 8 consecutive
+          distracted frames, and clears immediately when gaze returns forward.
+
+  Step 4 — Threat / Weapon Detection Model (`ThreatDetector`):
+    - Receives `img_bytes` directly via `threat_detector.analyze_frame(img_bytes, ...)`.
+    - On initialization, scans `backend/pretrained_models/` for model files
+      (`.onnx`, `.pb`, `.tflite`, `.pt`) and loads `.onnx` models via OpenCV DNN
+      (`cv.dnn.readNetFromONNX`).
+    - If no weights exist in `backend/pretrained_models/`, it reports
+      `available: False` with `"CABIN CLEAR"` (while supporting explicit
+      `"weapon_alert"` test simulations).
+
+  Step 5 — Safety Score, Response & Alert Streaming:
+    - Calls `calculate_composite_safety_score(ear, pitch, yaw, mar)`
+      (`backend/app/services/safety_score.py`) to produce a 40–100 score.
+    - Streams live `metrics` JSON back to the monitoring client on every frame.
+    - Emits `alert_created` (and writes to DB) on new alert episodes, broadcasts
+      alerts to driver/admin dashboards via `ws_manager`, and emits
+      `alert_cleared` when drowsiness or distraction ends so cabin audio stops.
