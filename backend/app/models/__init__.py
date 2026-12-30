@@ -20,6 +20,7 @@ from backend.app.models.superadmin import (
     AuditLog,
 )
 from backend.app.models.vehicle import Vehicle
+from backend.app.dvr.models import DvrDevice
 
 __all__ = [
     "Organization",
@@ -39,4 +40,5 @@ __all__ = [
     "PlatformSettings",
     "AuditLog",
     "Vehicle",
+    "DvrDevice",
 ]

@@ -22,6 +22,7 @@ import backend.app.models.telemetry  # noqa: F401
 import backend.app.models.refresh_token  # noqa: F401
 import backend.app.models.mobile_extensions  # noqa: F401
 import backend.app.models.superadmin  # noqa: F401
+import backend.app.dvr.models  # noqa: F401
 
 # Import API routes
 from backend.app.api.routes.auth import router as auth_router
@@ -33,6 +34,7 @@ from backend.app.api.routes.billing_and_devices import router as billing_router
 from backend.app.api.routes.superadmin_auth import router as superadmin_auth_router
 from backend.app.api.routes.superadmin import router as superadmin_router
 from backend.app.api.routes.public_contact import router as public_contact_router
+from backend.app.dvr import router as dvr_router, stream_manager as dvr_stream_manager
 
 # Import WebSocket handlers
 from backend.app.websocket.monitoring import (
@@ -60,6 +62,7 @@ async def lifespan(app: FastAPI):
         logger.warning(f"Database initialization warning (will retry on query): {e}")
     yield
     # Shutdown
+    dvr_stream_manager.stop_all()
     logger.info("DriveGuard AI Backend shutting down.")
 
 
@@ -90,6 +93,7 @@ app.include_router(billing_router, prefix=settings.API_PREFIX)
 app.include_router(superadmin_auth_router, prefix=settings.API_PREFIX)
 app.include_router(superadmin_router, prefix=settings.API_PREFIX)
 app.include_router(public_contact_router, prefix=settings.API_PREFIX)
+app.include_router(dvr_router, prefix=settings.API_PREFIX)
 
 
 # Mount WebSockets
