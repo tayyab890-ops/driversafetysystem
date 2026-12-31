@@ -39,3 +39,4 @@ class Organization(Base):
     sessions = relationship("DrivingSession", back_populates="organization")
     alerts = relationship("SafetyAlert", back_populates="organization")
     invoices = relationship("BillingInvoice", back_populates="organization")
+    dvr_devices = relationship("DvrDevice", back_populates="organization")

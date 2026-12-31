@@ -193,7 +193,18 @@ export default function RegisterScreen() {
         </Text>
       </View>
 
-      {error ? <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} /> : null}
+      {error ? (
+        <View style={styles.errorWrap}>
+          <ErrorBanner message={error} tone="error" onDismiss={() => setError('')} />
+          {email.trim().includes('@') ? (
+            <ActionButton
+              label="Already signed up? Verify email"
+              variant="ghost"
+              onPress={() => goVerify(email.trim().toLowerCase(), isPersonal ? 'driver' : 'admin')}
+            />
+          ) : null}
+        </View>
+      ) : null}
 
       <SurfaceCard style={styles.card}>
         {!isPersonal ? (
@@ -284,6 +295,9 @@ const styles = StyleSheet.create({
   },
   card: {
     gap: Spacing.md,
+  },
+  errorWrap: {
+    gap: Spacing.xs,
   },
   choiceCard: {
     gap: Spacing.sm,

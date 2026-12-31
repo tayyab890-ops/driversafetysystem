@@ -13,6 +13,12 @@ import type {
   DriverPreferences,
   DriverSummary,
   DriverWeeklyReport,
+  DvrConnectResult,
+  DvrDevice,
+  DvrDevicePayload,
+  DvrHealth,
+  DvrRuntimeStatus,
+  DvrStreamType,
   EnrolledDriverResult,
   FleetAnalyticsData,
   AiEngineConfig,
@@ -241,6 +247,28 @@ export interface BackendTransport {
     accessToken: string,
     onEvent: (event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void,
   ): () => void;
+
+  // DVR Monitoring Domain
+  getDvrHealth(accessToken: string): Promise<DvrHealth>;
+  listDvrDevices(accessToken: string): Promise<DvrDevice[]>;
+  getDvrDevice(accessToken: string, deviceId: string): Promise<DvrDevice>;
+  createDvrDevice(accessToken: string, payload: DvrDevicePayload): Promise<DvrDevice>;
+  updateDvrDevice(
+    accessToken: string,
+    deviceId: string,
+    payload: Partial<DvrDevicePayload>,
+  ): Promise<DvrDevice>;
+  deleteDvrDevice(accessToken: string, deviceId: string): Promise<void>;
+  connectDvrDevice(accessToken: string, deviceId: string): Promise<DvrConnectResult>;
+  disconnectDvrDevice(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus>;
+  getDvrDeviceStatus(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus>;
+  stopDvrStream(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus>;
+  getDvrStreamUrl(
+    accessToken: string,
+    deviceId: string,
+    channel: number,
+    stream: DvrStreamType,
+  ): string;
 }
 
 export class FastApiTransportAdapter implements BackendTransport {
@@ -1179,6 +1207,172 @@ export class FastApiTransportAdapter implements BackendTransport {
       ws?.close();
     };
   }
+
+  private mapDvrDevice(raw: Record<string, unknown>): DvrDevice {
+    return {
+      id: String(raw.id ?? ''),
+      name: String(raw.name ?? 'DVR Unit'),
+      host: String(raw.host ?? ''),
+      httpPort: Number(raw.http_port ?? 80),
+      rtspPort: Number(raw.rtsp_port ?? 554),
+      username: String(raw.username ?? ''),
+      hasPassword: Boolean(raw.has_password ?? true),
+      channels: Number(raw.channels ?? 4),
+      defaultStream: raw.default_stream === 'main' ? 'main' : 'sub',
+      isConnected: Boolean(raw.is_connected),
+      status: (raw.status as DvrDevice['status']) ?? 'disconnected',
+      isStreaming: Boolean(raw.is_streaming),
+      activeChannel: raw.active_channel != null ? Number(raw.active_channel) : null,
+      activeStream:
+        raw.active_stream === 'main' || raw.active_stream === 'sub' ? raw.active_stream : null,
+      error: raw.error != null ? String(raw.error) : null,
+      createdAt: raw.created_at != null ? String(raw.created_at) : null,
+      updatedAt: raw.updated_at != null ? String(raw.updated_at) : null,
+    };
+  }
+
+  private mapDvrRuntimeStatus(raw: Record<string, unknown>): DvrRuntimeStatus {
+    return {
+      deviceId: String(raw.device_id ?? ''),
+      status: (raw.status as DvrRuntimeStatus['status']) ?? 'disconnected',
+      isConnected: Boolean(raw.is_connected),
+      isStreaming: Boolean(raw.is_streaming),
+      activeChannel: raw.active_channel != null ? Number(raw.active_channel) : null,
+      activeStream:
+        raw.active_stream === 'main' || raw.active_stream === 'sub' ? raw.active_stream : null,
+      error: raw.error != null ? String(raw.error) : null,
+      startedAt: raw.started_at != null ? String(raw.started_at) : null,
+      framesSent: Number(raw.frames_sent ?? 0),
+      ffmpegAvailable: Boolean(raw.ffmpeg_available),
+    };
+  }
+
+  async getDvrHealth(accessToken: string): Promise<DvrHealth> {
+    const raw = await this.request<Record<string, unknown>>('/api/dvr/health', {
+      token: accessToken,
+    });
+    return {
+      ffmpegAvailable: Boolean(raw.ffmpeg_available),
+      ffmpegSource: raw.ffmpeg_source != null ? String(raw.ffmpeg_source) : null,
+      activeStreams: Number(raw.active_streams ?? 0),
+      supportedStreams: Array.isArray(raw.supported_streams)
+        ? (raw.supported_streams as DvrStreamType[])
+        : ['main', 'sub'],
+    };
+  }
+
+  async listDvrDevices(accessToken: string): Promise<DvrDevice[]> {
+    const raw = await this.request<Record<string, unknown>[]>('/api/dvr/devices', {
+      token: accessToken,
+    });
+    return Array.isArray(raw) ? raw.map((d) => this.mapDvrDevice(d)) : [];
+  }
+
+  async getDvrDevice(accessToken: string, deviceId: string): Promise<DvrDevice> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}`,
+      { token: accessToken },
+    );
+    return this.mapDvrDevice(raw);
+  }
+
+  async createDvrDevice(accessToken: string, payload: DvrDevicePayload): Promise<DvrDevice> {
+    const raw = await this.request<Record<string, unknown>>('/api/dvr/devices', {
+      method: 'POST',
+      token: accessToken,
+      body: {
+        name: payload.name,
+        host: payload.host,
+        http_port: payload.httpPort,
+        rtsp_port: payload.rtspPort,
+        username: payload.username,
+        password: payload.password ?? '',
+        channels: payload.channels,
+        default_stream: payload.defaultStream,
+      },
+    });
+    return this.mapDvrDevice(raw);
+  }
+
+  async updateDvrDevice(
+    accessToken: string,
+    deviceId: string,
+    payload: Partial<DvrDevicePayload>,
+  ): Promise<DvrDevice> {
+    const body: Record<string, unknown> = {};
+    if (payload.name !== undefined) body.name = payload.name;
+    if (payload.host !== undefined) body.host = payload.host;
+    if (payload.httpPort !== undefined) body.http_port = payload.httpPort;
+    if (payload.rtspPort !== undefined) body.rtsp_port = payload.rtspPort;
+    if (payload.username !== undefined) body.username = payload.username;
+    if (payload.password !== undefined) body.password = payload.password;
+    if (payload.channels !== undefined) body.channels = payload.channels;
+    if (payload.defaultStream !== undefined) body.default_stream = payload.defaultStream;
+
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}`,
+      { method: 'PUT', token: accessToken, body },
+    );
+    return this.mapDvrDevice(raw);
+  }
+
+  async deleteDvrDevice(accessToken: string, deviceId: string): Promise<void> {
+    await this.request(`/api/dvr/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      token: accessToken,
+    });
+  }
+
+  async connectDvrDevice(accessToken: string, deviceId: string): Promise<DvrConnectResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}/connect`,
+      { method: 'POST', token: accessToken },
+    );
+    return {
+      deviceId: String(raw.device_id ?? deviceId),
+      connected: Boolean(raw.connected),
+      status: (raw.status as DvrConnectResult['status']) ?? 'error',
+      message: String(raw.message ?? ''),
+      rtspReachable: Boolean(raw.rtsp_reachable),
+      httpReachable: Boolean(raw.http_reachable),
+      ffmpegAvailable: Boolean(raw.ffmpeg_available),
+      error: raw.error != null ? String(raw.error) : null,
+    };
+  }
+
+  async disconnectDvrDevice(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}/disconnect`,
+      { method: 'POST', token: accessToken },
+    );
+    return this.mapDvrRuntimeStatus(raw);
+  }
+
+  async getDvrDeviceStatus(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}/status`,
+      { token: accessToken },
+    );
+    return this.mapDvrRuntimeStatus(raw);
+  }
+
+  async stopDvrStream(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/dvr/devices/${encodeURIComponent(deviceId)}/stream/stop`,
+      { method: 'POST', token: accessToken },
+    );
+    return this.mapDvrRuntimeStatus(raw);
+  }
+
+  getDvrStreamUrl(
+    accessToken: string,
+    deviceId: string,
+    channel: number,
+    stream: DvrStreamType,
+  ): string {
+    const base = this.baseUrl.replace(/\/+$/, '');
+    return `${base}/api/dvr/devices/${encodeURIComponent(deviceId)}/hls/index.m3u8?channel=${encodeURIComponent(String(channel))}&stream=${encodeURIComponent(stream)}&token=${encodeURIComponent(accessToken)}`;
+  }
 }
 
 interface StoredAccount extends Account {
@@ -1200,6 +1394,7 @@ export class InMemoryTransportAdapter implements BackendTransport {
   private vehicles = new Map<string, FleetVehicle>();
   private resetCodes = new Map<string, string>();
   private fleetListeners = new Set<(event: { type: 'alert_created' | 'trip_updated'; alert?: SafetyAlert; trip?: Trip }) => void>();
+  private dvrDevices = new Map<string, DvrDevice>();
   private seq = 100;
 
   public refreshCallCount = 0;
@@ -2350,5 +2545,246 @@ export class InMemoryTransportAdapter implements BackendTransport {
       page: safePage,
       pages,
     };
+  }
+
+  private ensureSeedDvrDevices(): void {
+    if (this.dvrDevices.size > 0) return;
+    const now = new Date().toISOString();
+    this.dvrDevices.set('DVR-101', {
+      id: 'DVR-101',
+      name: 'Depot North Bay DVR',
+      host: '192.168.10.42',
+      httpPort: 80,
+      rtspPort: 554,
+      username: 'admin',
+      hasPassword: true,
+      channels: 4,
+      defaultStream: 'sub',
+      isConnected: true,
+      status: 'connected',
+      isStreaming: false,
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    this.dvrDevices.set('DVR-102', {
+      id: 'DVR-102',
+      name: 'Truck-104 Mobile NVR',
+      host: '10.8.0.14',
+      httpPort: 8080,
+      rtspPort: 554,
+      username: 'fleetcam',
+      hasPassword: true,
+      channels: 2,
+      defaultStream: 'sub',
+      isConnected: false,
+      status: 'disconnected',
+      isStreaming: false,
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  async getDvrHealth(accessToken: string): Promise<DvrHealth> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const activeStreams = Array.from(this.dvrDevices.values()).filter((d) => d.isStreaming).length;
+    return {
+      ffmpegAvailable: true,
+      ffmpegSource: 'in-memory-sim',
+      activeStreams,
+      supportedStreams: ['main', 'sub'],
+    };
+  }
+
+  async listDvrDevices(accessToken: string): Promise<DvrDevice[]> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    return Array.from(this.dvrDevices.values());
+  }
+
+  async getDvrDevice(accessToken: string, deviceId: string): Promise<DvrDevice> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const device = this.dvrDevices.get(deviceId);
+    if (!device) throw new TransportHttpError(404, 'DVR device not found.');
+    return { ...device };
+  }
+
+  async createDvrDevice(accessToken: string, payload: DvrDevicePayload): Promise<DvrDevice> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const id = this.nextId('DVR');
+    const now = new Date().toISOString();
+    const created: DvrDevice = {
+      id,
+      name: payload.name,
+      host: payload.host,
+      httpPort: payload.httpPort,
+      rtspPort: payload.rtspPort,
+      username: payload.username,
+      hasPassword: Boolean(payload.password),
+      channels: payload.channels,
+      defaultStream: payload.defaultStream,
+      isConnected: false,
+      status: 'disconnected',
+      isStreaming: false,
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.dvrDevices.set(id, created);
+    return { ...created };
+  }
+
+  async updateDvrDevice(
+    accessToken: string,
+    deviceId: string,
+    payload: Partial<DvrDevicePayload>,
+  ): Promise<DvrDevice> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const existing = this.dvrDevices.get(deviceId);
+    if (!existing) throw new TransportHttpError(404, 'DVR device not found.');
+    const updated: DvrDevice = {
+      ...existing,
+      name: payload.name ?? existing.name,
+      host: payload.host ?? existing.host,
+      httpPort: payload.httpPort ?? existing.httpPort,
+      rtspPort: payload.rtspPort ?? existing.rtspPort,
+      username: payload.username ?? existing.username,
+      hasPassword: payload.password ? true : existing.hasPassword,
+      channels: payload.channels ?? existing.channels,
+      defaultStream: payload.defaultStream ?? existing.defaultStream,
+      updatedAt: new Date().toISOString(),
+    };
+    this.dvrDevices.set(deviceId, updated);
+    return { ...updated };
+  }
+
+  async deleteDvrDevice(accessToken: string, deviceId: string): Promise<void> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    if (!this.dvrDevices.delete(deviceId)) {
+      throw new TransportHttpError(404, 'DVR device not found.');
+    }
+  }
+
+  async connectDvrDevice(accessToken: string, deviceId: string): Promise<DvrConnectResult> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const existing = this.dvrDevices.get(deviceId);
+    if (!existing) throw new TransportHttpError(404, 'DVR device not found.');
+    const updated: DvrDevice = {
+      ...existing,
+      isConnected: true,
+      status: 'connected',
+      error: null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.dvrDevices.set(deviceId, updated);
+    return {
+      deviceId,
+      connected: true,
+      status: 'connected',
+      message: `Connected to ${updated.name} (${updated.host}:${updated.rtspPort}).`,
+      rtspReachable: true,
+      httpReachable: true,
+      ffmpegAvailable: true,
+      error: null,
+    };
+  }
+
+  async disconnectDvrDevice(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const existing = this.dvrDevices.get(deviceId);
+    if (!existing) throw new TransportHttpError(404, 'DVR device not found.');
+    const updated: DvrDevice = {
+      ...existing,
+      isConnected: false,
+      isStreaming: false,
+      status: 'disconnected',
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.dvrDevices.set(deviceId, updated);
+    return {
+      deviceId,
+      status: 'disconnected',
+      isConnected: false,
+      isStreaming: false,
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      startedAt: null,
+      framesSent: 0,
+      ffmpegAvailable: true,
+    };
+  }
+
+  async getDvrDeviceStatus(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const existing = this.dvrDevices.get(deviceId);
+    if (!existing) throw new TransportHttpError(404, 'DVR device not found.');
+    return {
+      deviceId,
+      status: existing.status,
+      isConnected: existing.isConnected,
+      isStreaming: existing.isStreaming,
+      activeChannel: existing.activeChannel ?? null,
+      activeStream: existing.activeStream ?? null,
+      error: existing.error ?? null,
+      startedAt: existing.isStreaming ? existing.updatedAt ?? null : null,
+      framesSent: existing.isStreaming ? 120 : 0,
+      ffmpegAvailable: true,
+    };
+  }
+
+  async stopDvrStream(accessToken: string, deviceId: string): Promise<DvrRuntimeStatus> {
+    this.requireAccount(accessToken, 'admin');
+    this.ensureSeedDvrDevices();
+    const existing = this.dvrDevices.get(deviceId);
+    if (!existing) throw new TransportHttpError(404, 'DVR device not found.');
+    const updated: DvrDevice = {
+      ...existing,
+      isStreaming: false,
+      status: existing.isConnected ? 'connected' : 'disconnected',
+      activeChannel: null,
+      activeStream: null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.dvrDevices.set(deviceId, updated);
+    return {
+      deviceId,
+      status: updated.status,
+      isConnected: updated.isConnected,
+      isStreaming: false,
+      activeChannel: null,
+      activeStream: null,
+      error: null,
+      startedAt: null,
+      framesSent: 0,
+      ffmpegAvailable: true,
+    };
+  }
+
+  getDvrStreamUrl(
+    _accessToken: string,
+    deviceId: string,
+    channel: number,
+    stream: DvrStreamType,
+  ): string {
+    return `inmemory://api/dvr/${encodeURIComponent(deviceId)}/stream?channel=${channel}&stream=${stream}`;
   }
 }

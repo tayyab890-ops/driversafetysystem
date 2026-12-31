@@ -54,11 +54,11 @@ def send_email(to_email: str, subject: str, text_body: str, html_body: str = "")
 
     try:
         if settings.SMTP_PORT == 465 and not settings.SMTP_USE_TLS:
-            with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+            with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=4) as server:
                 server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                 server.sendmail(from_email, [to_email], msg.as_string())
         else:
-            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+            with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=4) as server:
                 server.ehlo()
                 if settings.SMTP_USE_TLS:
                     server.starttls()

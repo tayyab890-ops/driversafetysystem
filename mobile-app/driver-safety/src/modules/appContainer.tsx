@@ -39,7 +39,7 @@ const AppModulesContext = createContext<AppModules | null>(null);
 export function AppModulesProvider({ children }: { children: React.ReactNode }) {
   const container = useMemo(() => {
     const apiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000';
-    const backendMode = process.env.EXPO_PUBLIC_BACKEND_MODE || 'in_memory';
+    const backendMode = process.env.EXPO_PUBLIC_BACKEND_MODE || 'fastapi';
     const inferenceMode = resolveConfiguredInferenceMode(process.env.EXPO_PUBLIC_INFERENCE_MODE);
 
     const transport: BackendTransport =

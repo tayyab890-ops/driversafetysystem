@@ -6,6 +6,7 @@ Passwords are stored encrypted at rest (enc:v1$...) and never exposed by the API
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import Column, String, Integer, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy.orm import relationship
 from backend.app.database.connection import Base
 
 
@@ -27,6 +28,18 @@ class DvrDevice(Base):
     channels = Column(Integer, nullable=False, default=4)
     default_stream = Column(String(10), nullable=False, default="sub")  # 'main' | 'sub'
     is_connected = Column(Boolean, nullable=False, default=False)
+    organization_id = Column(
+        String(50),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    created_by_user_id = Column(
+        String(50),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     owner_id = Column(
         String(50),
         ForeignKey("super_admins.id", ondelete="SET NULL"),
@@ -39,3 +52,5 @@ class DvrDevice(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+    organization = relationship("Organization", back_populates="dvr_devices")

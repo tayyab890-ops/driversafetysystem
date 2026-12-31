@@ -321,6 +321,33 @@ def _verify_apple_token(id_token: str) -> dict:
     raise HTTPException(status_code=401, detail="Invalid Apple identity token.")
 
 
+def _resume_pending_signup(
+    db: Session,
+    existing_user: User,
+    expected_role: str,
+) -> RegisterPendingResponse:
+    """Allow an unverified signup to resume OTP verification without creating duplicate rows."""
+    if bool(getattr(existing_user, "email_verified", True)) or existing_user.role != expected_role:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email address already exists.",
+        )
+
+    email_result = _send_signup_otp(db, existing_user)
+    db.commit()
+    return RegisterPendingResponse(
+        email=existing_user.email,
+        emailSent=bool(email_result.get("sent")),
+        emailMode=str(email_result.get("mode", "unknown")),
+        emailStatus=str(email_result.get("detail", "")),
+        message=(
+            "Check your inbox for a 6-digit code."
+            if email_result.get("sent")
+            else "Account is pending verification. Check server logs for the OTP in development or tap Resend."
+        ),
+    )
+
+
 @router.post("/register-personal", response_model=RegisterPendingResponse, status_code=status.HTTP_201_CREATED)
 def register_personal_driver(
     payload: RegisterPersonalRequest, response: Response, db: Session = Depends(get_db)
@@ -329,11 +356,9 @@ def register_personal_driver(
     Register a Personal Driver account. Session tokens are issued only after email OTP verify.
     """
     email = payload.email.strip().lower()
-    if db.query(User).filter(User.email == email).first():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email address already exists.",
-        )
+    existing_user = db.query(User).filter(User.email == email).first()
+    if existing_user:
+        return _resume_pending_signup(db, existing_user, "driver")
 
     org_name = f"{payload.name.strip()}'s Personal".strip()[:120]
     org = Organization(
@@ -390,11 +415,9 @@ def register_fleet_admin(payload: RegisterRequest, response: Response, db: Sessi
         )
 
     email = payload.email.strip().lower()
-    if db.query(User).filter(User.email == email).first():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email address already exists.",
-        )
+    existing_user = db.query(User).filter(User.email == email).first()
+    if existing_user:
+        return _resume_pending_signup(db, existing_user, "admin")
 
     org_name = (payload.organization_name or f"{payload.name.strip()}'s Fleet").strip()[:120]
     org = Organization(

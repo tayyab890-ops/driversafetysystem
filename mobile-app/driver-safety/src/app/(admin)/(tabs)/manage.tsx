@@ -108,6 +108,11 @@ export default function AdminManageScreen() {
           onPress={() => router.push('/(admin)/vehicles')}
         />
         <ActionButton
+          label="DVR Monitoring"
+          variant="secondary"
+          onPress={() => router.push('/(admin)/dvr' as Href)}
+        />
+        <ActionButton
           label="Analytics"
           variant="secondary"
           onPress={() => router.push('/(admin)/analytics')}

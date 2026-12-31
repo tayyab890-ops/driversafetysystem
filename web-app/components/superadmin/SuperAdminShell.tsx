@@ -12,7 +12,6 @@ import {
   Cpu,
   HeartPulse,
   ScrollText,
-  Cctv,
   LogOut,
 } from 'lucide-react';
 import { useSuperadminAuth } from '@/lib/superadminAuthContext';
@@ -23,7 +22,6 @@ const NAV = [
   { href: '/superadmin/users', label: 'Users', icon: Users },
   { href: '/superadmin/billing', label: 'Billing', icon: Receipt },
   { href: '/superadmin/ai-models', label: 'AI Engine', icon: Cpu },
-  { href: '/superadmin/dvr', label: 'DVR Monitoring', icon: Cctv },
   { href: '/superadmin/health', label: 'Health', icon: HeartPulse },
   { href: '/superadmin/audit', label: 'Audit Log', icon: ScrollText },
 ];

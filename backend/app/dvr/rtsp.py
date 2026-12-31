@@ -89,6 +89,18 @@ def find_ffmpeg_binary() -> Tuple[Optional[str], Optional[str]]:
         if candidate.is_file():
             return str(candidate.resolve()), f"ffmpeg-static:{candidate.parent.name}"
 
+    if os.name == "nt":
+        local_appdata = os.getenv("LOCALAPPDATA")
+        if local_appdata:
+            winget_link = Path(local_appdata) / "Microsoft" / "WinGet" / "Links" / exe_name
+            if winget_link.is_file():
+                return str(winget_link.resolve()), "winget:Links"
+            winget_pkgs = Path(local_appdata) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                for match in winget_pkgs.glob(f"*{os.sep}**{os.sep}{exe_name}"):
+                    if match.is_file():
+                        return str(match.resolve()), "winget:Packages"
+
     return None, None
 
 

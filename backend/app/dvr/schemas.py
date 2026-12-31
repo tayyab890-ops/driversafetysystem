@@ -92,6 +92,7 @@ class DvrRuntimeStatus(BaseModel):
 
 class DvrDeviceResponse(BaseModel):
     id: str
+    organization_id: Optional[str] = None
     name: str
     host: str
     http_port: int

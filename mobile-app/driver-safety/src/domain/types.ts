@@ -382,3 +382,74 @@ export interface PaginatedResult<T> {
   page: number;
   pages: number;
 }
+
+export type DvrStreamType = 'main' | 'sub';
+
+export type DvrConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'streaming'
+  | 'error';
+
+export interface DvrDevice {
+  id: string;
+  name: string;
+  host: string;
+  httpPort: number;
+  rtspPort: number;
+  username: string;
+  hasPassword: boolean;
+  channels: number;
+  defaultStream: DvrStreamType;
+  isConnected: boolean;
+  status: DvrConnectionState;
+  isStreaming: boolean;
+  activeChannel?: number | null;
+  activeStream?: DvrStreamType | null;
+  error?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface DvrDevicePayload {
+  name: string;
+  host: string;
+  httpPort: number;
+  rtspPort: number;
+  username: string;
+  password?: string;
+  channels: number;
+  defaultStream: DvrStreamType;
+}
+
+export interface DvrConnectResult {
+  deviceId: string;
+  connected: boolean;
+  status: DvrConnectionState;
+  message: string;
+  rtspReachable: boolean;
+  httpReachable: boolean;
+  ffmpegAvailable: boolean;
+  error?: string | null;
+}
+
+export interface DvrRuntimeStatus {
+  deviceId: string;
+  status: DvrConnectionState;
+  isConnected: boolean;
+  isStreaming: boolean;
+  activeChannel?: number | null;
+  activeStream?: DvrStreamType | null;
+  error?: string | null;
+  startedAt?: string | null;
+  framesSent: number;
+  ffmpegAvailable: boolean;
+}
+
+export interface DvrHealth {
+  ffmpegAvailable: boolean;
+  ffmpegSource?: string | null;
+  activeStreams: number;
+  supportedStreams: DvrStreamType[];
+}

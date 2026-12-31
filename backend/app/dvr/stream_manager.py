@@ -4,12 +4,16 @@ Manages per-device FFmpeg subprocesses producing browser-compatible MJPEG frames
 Strictly isolated from AI detection pipelines. Never logs passwords or RTSP URLs.
 """
 import logging
+import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Generator, Optional
 
 from backend.app.dvr.rtsp import (
@@ -23,8 +27,9 @@ logger = logging.getLogger("DriveGuardDVR")
 
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
-STARTUP_TIMEOUT_SECONDS = 12.0
+STARTUP_TIMEOUT_SECONDS = 15.0
 READ_CHUNK_SIZE = 16384
+_HLS_SEGMENT_RE = re.compile(r"^seg_\d+\.ts$")
 
 
 @dataclass
@@ -39,6 +44,7 @@ class DeviceRuntime:
     frames_sent: int = 0
     process: Optional[subprocess.Popen] = None
     stream_token: int = 0
+    hls_dir: Optional[Path] = None
 
 
 class DvrStreamManager:
@@ -47,6 +53,15 @@ class DvrStreamManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._devices: Dict[str, DeviceRuntime] = {}
+        self._hls_start_locks: Dict[str, threading.Lock] = {}
+
+    def _get_hls_start_lock(self, device_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._hls_start_locks.get(device_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._hls_start_locks[device_id] = lock
+            return lock
 
     def _get_or_create(self, device_id: str) -> DeviceRuntime:
         runtime = self._devices.get(device_id)
@@ -104,6 +119,7 @@ class DvrStreamManager:
 
     def stop_stream(self, device_id: str, mark_disconnected: bool = False) -> None:
         proc_to_stop: Optional[subprocess.Popen] = None
+        hls_dir_to_clean: Optional[Path] = None
         with self._lock:
             rt = self._devices.get(device_id)
             if rt is None:
@@ -113,7 +129,9 @@ class DvrStreamManager:
                     new_rt.is_connected = False
                 return
             proc_to_stop = rt.process
+            hls_dir_to_clean = rt.hls_dir
             rt.process = None
+            rt.hls_dir = None
             rt.stream_token += 1
             rt.is_streaming = False
             rt.active_channel = None
@@ -129,6 +147,8 @@ class DvrStreamManager:
                 rt.status = "disconnected"
 
         self._terminate_process(proc_to_stop)
+        if hls_dir_to_clean is not None:
+            shutil.rmtree(hls_dir_to_clean, ignore_errors=True)
 
     def remove_device(self, device_id: str) -> None:
         self.stop_stream(device_id, mark_disconnected=True)
@@ -187,6 +207,226 @@ class DvrStreamManager:
             "-f", "image2pipe",
             "-",
         ]
+
+    def _build_hls_command(
+        self,
+        ffmpeg_bin: str,
+        rtsp_url: str,
+        stream_type: str,
+        hls_dir: Path,
+    ) -> list[str]:
+        fps_int = 15 if stream_type == "main" else 12
+        fps = str(fps_int)
+        gop = str(fps_int * 2)
+        return [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel", "warning",
+            "-rtsp_transport", "tcp",
+            "-fflags", "nobuffer",
+            "-flags", "low_delay",
+            "-analyzeduration", "3000000",
+            "-probesize", "3000000",
+            "-i", rtsp_url,
+            "-an",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-tune", "zerolatency",
+            "-pix_fmt", "yuv420p",
+            "-r", fps,
+            "-g", gop,
+            "-sc_threshold", "0",
+            "-f", "hls",
+            "-hls_time", "2",
+            "-hls_list_size", "6",
+            "-hls_delete_threshold", "6",
+            "-hls_flags", "delete_segments+omit_endlist+temp_file",
+            "-hls_segment_filename", str(hls_dir / "seg_%05d.ts"),
+            str(hls_dir / "index.m3u8"),
+        ]
+
+    def ensure_hls_stream(
+        self,
+        device_id: str,
+        host: str,
+        rtsp_port: int,
+        username: str,
+        password: str,
+        channel: int,
+        stream_type: str,
+    ) -> Path:
+        """
+        Ensure an active FFmpeg HLS transcoding session exists for the given DVR channel
+        and wait until the initial index.m3u8 playlist is ready.
+        """
+        start_lock = self._get_hls_start_lock(device_id)
+        with start_lock:
+            return self._ensure_hls_stream_locked(
+                device_id=device_id,
+                host=host,
+                rtsp_port=rtsp_port,
+                username=username,
+                password=password,
+                channel=channel,
+                stream_type=stream_type,
+            )
+
+    def _ensure_hls_stream_locked(
+        self,
+        device_id: str,
+        host: str,
+        rtsp_port: int,
+        username: str,
+        password: str,
+        channel: int,
+        stream_type: str,
+    ) -> Path:
+        with self._lock:
+            existing = self._devices.get(device_id)
+            if (
+                existing is not None
+                and existing.hls_dir is not None
+                and existing.hls_dir.is_dir()
+                and existing.active_channel == channel
+                and existing.active_stream == stream_type
+                and existing.process is not None
+                and existing.process.poll() is None
+                and (existing.hls_dir / "index.m3u8").is_file()
+            ):
+                return existing.hls_dir
+
+        ffmpeg_bin, source = find_ffmpeg_binary()
+        if not ffmpeg_bin:
+            msg = (
+                "FFmpeg was not found. Install FFmpeg (or ffmpeg-static) or set the "
+                "FFMPEG_PATH environment variable on the backend."
+            )
+            self.mark_error(device_id, msg, keep_connected=True)
+            raise RuntimeError(msg)
+
+        rtsp_url = build_hikvision_rtsp_url(
+            host=host,
+            rtsp_port=rtsp_port,
+            username=username,
+            password=password,
+            channel=channel,
+            stream_type=stream_type,
+        )
+
+        self.stop_stream(device_id, mark_disconnected=False)
+        hls_dir = Path(tempfile.mkdtemp(prefix=f"dg_hls_{device_id}_"))
+
+        logger.info(
+            "Starting DVR HLS stream device=%s host=%s:%s ch=%s stream=%s ffmpeg=%s",
+            device_id,
+            host,
+            rtsp_port,
+            channel,
+            stream_type,
+            source,
+        )
+
+        cmd = self._build_hls_command(ffmpeg_bin, rtsp_url, stream_type, hls_dir)
+        stderr_lines: deque[str] = deque(maxlen=40)
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+        except OSError as exc:
+            shutil.rmtree(hls_dir, ignore_errors=True)
+            msg = f"Failed to start FFmpeg process: {redact_sensitive(str(exc))}"
+            self.mark_error(device_id, msg, keep_connected=True)
+            raise RuntimeError(msg)
+
+        with self._lock:
+            rt = self._get_or_create(device_id)
+            rt.stream_token += 1
+            my_token = rt.stream_token
+            rt.process = proc
+            rt.hls_dir = hls_dir
+            rt.is_connected = True
+            rt.is_streaming = False
+            rt.status = "connecting"
+            rt.active_channel = channel
+            rt.active_stream = stream_type
+            rt.error = None
+            rt.frames_sent = 0
+            rt.started_at = datetime.now(timezone.utc).isoformat()
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                for raw_line in iter(proc.stderr.readline, b""):
+                    text = raw_line.decode("utf-8", errors="replace").strip()
+                    if text:
+                        stderr_lines.append(redact_sensitive(text))
+            except Exception:
+                pass
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
+
+        playlist_path = hls_dir / "index.m3u8"
+        started_monotonic = time.monotonic()
+
+        while True:
+            with self._lock:
+                current = self._devices.get(device_id)
+                if current is None or current.stream_token != my_token:
+                    raise RuntimeError("DVR stream was stopped before playback started.")
+
+            if playlist_path.is_file() and playlist_path.stat().st_size > 0:
+                content = playlist_path.read_text(encoding="utf-8", errors="ignore")
+                if ".ts" in content:
+                    with self._lock:
+                        current = self._devices.get(device_id)
+                        if current is not None and current.stream_token == my_token:
+                            current.is_streaming = True
+                            current.status = "streaming"
+                            current.error = None
+                    return hls_dir
+
+            if proc.poll() is not None:
+                stderr_thread.join(timeout=0.5)
+                raw_stderr = "\n".join(stderr_lines)
+                if raw_stderr:
+                    logger.warning("FFmpeg HLS exited (rc=%s) device=%s: %s", proc.returncode, device_id, raw_stderr)
+                msg = format_ffmpeg_error(raw_stderr)
+                self._record_stream_failure(device_id, my_token, msg)
+                self.stop_stream(device_id, mark_disconnected=False)
+                raise RuntimeError(msg)
+
+            if (time.monotonic() - started_monotonic) > STARTUP_TIMEOUT_SECONDS:
+                stderr_thread.join(timeout=0.3)
+                raw_stderr = "\n".join(stderr_lines)
+                if raw_stderr:
+                    logger.warning("FFmpeg HLS startup timeout device=%s: %s", device_id, raw_stderr)
+                err_text = format_ffmpeg_error(raw_stderr)
+                msg = f"Timed out waiting for live HLS video segment. {err_text}"
+                self._record_stream_failure(device_id, my_token, msg)
+                self.stop_stream(device_id, mark_disconnected=False)
+                raise RuntimeError(msg)
+
+            time.sleep(0.15)
+
+    def get_hls_segment_path(self, device_id: str, segment: str) -> Optional[Path]:
+        """Return a validated .ts segment path inside the active device HLS directory."""
+        if not _HLS_SEGMENT_RE.match(segment):
+            return None
+        with self._lock:
+            rt = self._devices.get(device_id)
+            if rt is None or rt.hls_dir is None:
+                return None
+            candidate = rt.hls_dir / segment
+            if candidate.is_file():
+                rt.frames_sent += 1
+                return candidate
+            return None
 
     def stream_mjpeg(
         self,

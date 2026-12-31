@@ -4,6 +4,12 @@ import type {
   AnalyticsRange,
   DriverDetail,
   DriverSummary,
+  DvrConnectResult,
+  DvrDevice,
+  DvrDevicePayload,
+  DvrHealth,
+  DvrRuntimeStatus,
+  DvrStreamType,
   EnrolledDriverResult,
   FleetAnalyticsData,
   FleetVehicle,
@@ -205,5 +211,60 @@ export class FleetOperations {
     const session = this.auth.getSession();
     if (!session) return () => {};
     return this.transport.subscribeAdminFleet(session.accessToken, onEvent);
+  }
+
+  async getDvrHealth(): Promise<DvrHealth> {
+    return this.auth.authenticatedCall((token) => this.transport.getDvrHealth(token));
+  }
+
+  async listDvrDevices(): Promise<DvrDevice[]> {
+    return this.auth.authenticatedCall((token) => this.transport.listDvrDevices(token));
+  }
+
+  async getDvrDevice(deviceId: string): Promise<DvrDevice> {
+    return this.auth.authenticatedCall((token) => this.transport.getDvrDevice(token, deviceId));
+  }
+
+  async createDvrDevice(payload: DvrDevicePayload): Promise<DvrDevice> {
+    return this.auth.authenticatedCall((token) => this.transport.createDvrDevice(token, payload));
+  }
+
+  async updateDvrDevice(
+    deviceId: string,
+    payload: Partial<DvrDevicePayload>,
+  ): Promise<DvrDevice> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.updateDvrDevice(token, deviceId, payload),
+    );
+  }
+
+  async deleteDvrDevice(deviceId: string): Promise<void> {
+    return this.auth.authenticatedCall((token) => this.transport.deleteDvrDevice(token, deviceId));
+  }
+
+  async connectDvrDevice(deviceId: string): Promise<DvrConnectResult> {
+    return this.auth.authenticatedCall((token) => this.transport.connectDvrDevice(token, deviceId));
+  }
+
+  async disconnectDvrDevice(deviceId: string): Promise<DvrRuntimeStatus> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.disconnectDvrDevice(token, deviceId),
+    );
+  }
+
+  async getDvrDeviceStatus(deviceId: string): Promise<DvrRuntimeStatus> {
+    return this.auth.authenticatedCall((token) =>
+      this.transport.getDvrDeviceStatus(token, deviceId),
+    );
+  }
+
+  async stopDvrStream(deviceId: string): Promise<DvrRuntimeStatus> {
+    return this.auth.authenticatedCall((token) => this.transport.stopDvrStream(token, deviceId));
+  }
+
+  getDvrStreamUrl(deviceId: string, channel: number, stream: DvrStreamType): string | null {
+    const session = this.auth.getSession();
+    if (!session) return null;
+    return this.transport.getDvrStreamUrl(session.accessToken, deviceId, channel, stream);
   }
 }
